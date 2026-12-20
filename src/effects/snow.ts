@@ -4,7 +4,7 @@
  * Real snow-covered imagery with full coverage and good resolution is not freely available
  * (Esri/ČÚZK are summer captures, winter Sentinel-2 is 10 m/px). This recolours imagery
  * tiles on the fly: open land (fields, meadows, roofs) turns to snow, dark forest stays dark
- * with a light frost, water stays. An optional snow line uses the DEM so valleys can stay green.
+ * with a light frost, water, contour lines, label halos and dark text stay. An optional snow line uses the DEM so valleys can stay green.
  *
  * Works as a MapLibre custom protocol, so it wraps any raster source (Esri, ČÚZK, your own…).
  */
@@ -50,12 +50,20 @@ export function snowifyPixels(
         }
         if (k <= 0.001) continue;
 
+        // Label halos (white) and dark text: protected from snow.
+        const white = Math.min(1, Math.max(0, (Math.min(r, g, b) - 225) / 30));
+        const darkText = Math.min(1, Math.max(0, (90 - luma) / 30));
+        const snowProtection = 1 - Math.max(white, darkText);
+
         // Water: bluish and dark → keep (frozen lakes would be white, but dark reads better as water).
         const isWater = b > g + 4 && b > r + 4 && luma < 95 ? 1 : 0;
+        // Contour lines: brownish AND darker than meadow → mostly stay.
+        const isContour = r > g + 4 && g > b + 2 ? 0.4 * Math.min(1, Math.max(0, (205 - luma) / 25)) : 0;
+        const preserve = Math.max(isWater, isContour);
         // Forest: dark and greenish. Snow does not cover canopies much from above.
         const green = g - (r + b) / 2;
-        const dark = 1 - sstep(55, 105, luma);
-        const forest = Math.max(isWater, dark * (green > -6 ? 1 : 0.55));
+        const dark = 1 - sstep(55, 85, luma);
+        const forest = Math.max(preserve, dark * (green > -6 ? 1 : 0.55));
 
         // Snow on open land: bright, slightly blue, keeps a hint of the field texture.
         const tex = (luma - 125) * 0.16;
@@ -65,8 +73,8 @@ export function snowifyPixels(
         const fg = luma * 0.82 + 22;
         const frostR = fg * 0.94, frostG = fg * 0.98, frostB = fg * 1.06;
 
-        const kSnow = k * (1 - forest);
-        const kFrost = k * forest * (isWater ? 0.15 : 0.55);
+        const kSnow = k * (1 - forest) * snowProtection;
+        const kFrost = k * forest * (isWater ? 0.15 : 0.35) * snowProtection;
         let nr = r + (frostR - r) * kFrost;
         let ng = g + (frostG - g) * kFrost;
         let nb = b + (frostB - b) * kFrost;
