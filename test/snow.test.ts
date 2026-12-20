@@ -6,7 +6,9 @@ const px = (...rgb: number[][]) => new Uint8ClampedArray(rgb.flatMap(([r, g, b])
 const luma = (a: Uint8ClampedArray, i: number) => 0.299 * a[i * 4] + 0.587 * a[i * 4 + 1] + 0.114 * a[i * 4 + 2];
 
 const MEADOW = [120, 150, 70];
-const FIELD = [180, 160, 120];
+// Not brownish-red: r > g + 4 && g > b + 2 would count as a contour line and stay partly visible.
+const FIELD = [165, 165, 120];
+const CONTOUR = [190, 150, 110];
 const FOREST = [30, 52, 30];
 const WATER = [20, 35, 60];
 
@@ -44,4 +46,14 @@ test('unknown elevation (NaN) falls back to full snow', () => {
     const a = px(MEADOW);
     snowifyPixels(a, () => NaN, { snowline: 900 });
     assert.ok(luma(a, 0) > 215);
+});
+
+test('label halos and dark text are protected, contour lines stay partly visible', () => {
+    const a = px([255, 255, 255], [40, 40, 40], CONTOUR);
+    snowifyPixels(a, null);
+    assert.deepEqual([...a.slice(0, 3)], [255, 255, 255], 'white halo untouched');
+    assert.deepEqual([...a.slice(4, 7)], [40, 40, 40], 'dark text untouched');
+    const ref = px(FIELD);
+    snowifyPixels(ref, null);
+    assert.ok(luma(a, 2) < luma(ref, 0) - 20, `contour darker than snowy field (${luma(a, 2)} vs ${luma(ref, 0)})`);
 });
