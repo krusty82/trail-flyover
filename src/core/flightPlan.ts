@@ -479,7 +479,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             v = hi;
         }
         const scale = Number.isFinite(opts.rangeScale) && (opts.rangeScale as number) > 0 ? (opts.rangeScale as number) : 1;
-        const range = opts.range ?? clamp((v / preset.screenRate) * narrow * scale, 350, 30000);
+        const range = opts.range ?? clamp((v / preset.screenRate) * narrow * scale, 350, 300000);
         return { intro, outro, follow, ramp, v, range };
     };
     // Very short videos (under 8 s) get proportionally shorter overview shots.
