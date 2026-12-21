@@ -948,7 +948,7 @@ export class TrailFlyover {
         for (const id of ['trail-active', 'trail-casing', 'trail-ghost']) if (map.getLayer(id)) map.removeLayer(id);
         for (const id of ['trail-full', 'trail-seg']) if (map.getSource(id)) map.removeSource(id);
         map.addSource('trail-full', { type: 'geojson', data: full, tolerance: 0.2 });
-        map.addSource('trail-seg', { type: 'geojson', data: segData, tolerance: 0.2 });
+        map.addSource('trail-seg', { type: 'geojson', data: segData, tolerance: 0 });
         const on: MapLibre.ExpressionSpecification = ['boolean', ['feature-state', 'on'], false];
         map.addLayer({ id: 'trail-ghost', type: 'line', source: 'trail-full', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: {} });
         map.addLayer({ id: 'trail-casing', type: 'line', source: 'trail-seg', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-opacity': ['case', on, 1, 0] } } as MapLibre.LayerSpecification);
