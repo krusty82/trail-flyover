@@ -694,7 +694,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         };
         let r = 700;
         for (let pass = 0; pass < 3; pass++) {
-            let lo = 300, hi = 400000;
+            let lo = 300, hi = 5000000;
             while (hi / lo > 1.01) {
                 const mid = Math.sqrt(lo * hi);
                 if (fits(cw, mid)) hi = mid; else lo = mid;
