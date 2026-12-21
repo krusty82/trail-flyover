@@ -1,0 +1,1083 @@
+From dbb535a591637a26956ea1e78383f6f7071d0bbf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 11:55:59 +0100
+Subject: [PATCH 2/9] Subtitle, intro/outro length, speed from GPX, branding in
+ the video; onlinetopomap page in site/
+
+---
+ demo/main.ts           | 100 +++++++-
+ site/README.md         |  18 ++
+ site/flyover.html      | 561 +++++++++++++++++++++++++++++++++++++++++
+ src/core/flightPlan.ts |  59 ++++-
+ src/core/i18n.ts       |   8 +
+ src/hud/hud.ts         |   7 +
+ src/maplibre/player.ts |  13 +
+ test/hud.test.ts       |  12 +-
+ test/speed.test.ts     |  37 +++
+ 9 files changed, 803 insertions(+), 12 deletions(-)
+ create mode 100644 site/README.md
+ create mode 100644 site/flyover.html
+ create mode 100644 test/speed.test.ts
+
+diff --git a/demo/main.ts b/demo/main.ts
+index 95780cb..ed0179b 100644
+--- a/demo/main.ts
++++ b/demo/main.ts
+@@ -12,6 +12,8 @@ const OUTPUTS = {
+ type Aspect = keyof typeof OUTPUTS;
+ 
+ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
++/** Controls that only the onlinetopomap page has; the plain demo page works without them. */
++const opt = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
+ const stage = $('stage');
+ 
+ const state = {
+@@ -34,6 +36,14 @@ const state = {
+     profile: true,
+     stops: false,
+     ghost: true,
++    /** Intro and outro in seconds; null = chosen by the planner. */
++    intro: null as number | null,
++    outro: null as number | null,
++    /** Speed cell in the panel (needs times in the GPX). */
++    speed: 'off' as 'off' | 'current' | 'max',
++    /** Title and subtitle typed by the user; null = from the GPX (name, date of the ride). */
++    title: null as string | null,
++    subtitleText: null as string | null,
+     points: [] as TrackPoint[],
+     name: '',
+     subtitle: '',
+@@ -91,7 +101,10 @@ function demoStops(): FlightStop[] {
+ }
+ 
+ function flightOptions() {
+-    return { preset: state.preset, duration: state.duration || undefined, camera: state.camera, stops: demoStops() };
++    return {
++        preset: state.preset, duration: state.duration || undefined, camera: state.camera, stops: demoStops(),
++        intro: state.intro ?? undefined, outro: state.outro ?? undefined,
++    };
+ }
+ 
+ /**
+@@ -100,6 +113,7 @@ function flightOptions() {
+  */
+ function demoHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+     drawDefaultHud(ctx, f);
++    drawBrand(ctx, f);
+     const stop = f.stop;
+     if (!stop) return;
+     // Fade in over the first 0.5 s and out over the last 0.5 s of the stop.
+@@ -135,6 +149,49 @@ function demoHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+     ctx.restore();
+ }
+ 
++// ---------------------------------------------------------------- branding and title
++
++const BRAND = ['onlinetopomap.com', 'powered by top-o-map.com'];
++/** Same origin on purpose: an image from another server would block the video export (tainted canvas). */
++const BRAND_LOGO = '/favicon-96.png';
++const logo = new Image();
++logo.onload = () => fly?.setMeta({});
++logo.src = BRAND_LOGO;
++
++/** Logo and site name, top right, below the title. In the preview and in every export. */
++function drawBrand(ctx: CanvasRenderingContext2D, f: HudFrame) {
++    const s = f.scale, right = f.width - 44 * s, top = 96 * s, font = 'px Inter, system-ui, sans-serif';
++    ctx.save();
++    ctx.textAlign = 'left';
++    ctx.textBaseline = 'top';
++    ctx.shadowColor = 'rgba(0,0,0,.5)';
++    ctx.shadowBlur = 8 * s;
++    ctx.font = `600 ${Math.round(34 * s)}${font}`;
++    let w = ctx.measureText(BRAND[0]).width;
++    ctx.font = `500 ${Math.round(23 * s)}${font}`;
++    w = Math.max(w, ctx.measureText(BRAND[1]).width);
++    const x = right - w;
++    ctx.fillStyle = 'rgba(255,255,255,.8)';
++    ctx.fillText(BRAND[1], x, top + 41 * s);
++    ctx.font = `600 ${Math.round(34 * s)}${font}`;
++    ctx.fillStyle = 'rgba(255,255,255,.95)';
++    ctx.fillText(BRAND[0], x, top);
++    if (logo.complete && logo.naturalWidth) {
++        ctx.fillStyle = '#fff'; // the icon is transparent inside
++        ctx.beginPath();
++        ctx.arc(x - 49 * s, top + 32 * s, 33 * s, 0, 2 * Math.PI);
++        ctx.fill();
++        ctx.shadowBlur = 0;
++        ctx.drawImage(logo, x - 84 * s, top - 3 * s, 70 * s, 70 * s);
++    }
++    ctx.restore();
++}
++
++/** Title and subtitle as shown: the user's text, otherwise the GPX name and the date of the ride. */
++function videoMeta() {
++    return { title: state.title ?? state.name, subtitle: state.subtitleText ?? state.subtitle };
++}
++
+ function labelReach() {
+     return Object.fromEntries(Object.entries(LABEL_REACH).map(([kind, m]) => [kind, m * state.reach]));
+ }
+@@ -211,6 +268,7 @@ async function createPlayer() {
+         labels: state.labelsOn ? state.labels : [],
+         labelReach: labelReach(),
+         elevationProfile: state.profile,
++        speed: state.speed === 'off' ? null : state.speed,
+         hud: demoHud,
+         ghostTrail: state.ghost,
+         mode: state.mode,
+@@ -231,7 +289,7 @@ async function createPlayer() {
+         if (s === 'paused' || s === 'ended') reportPacing();
+     });
+     player.on('status', s => status(s));
+-    await player.load(state.points, { title: state.name, subtitle: state.subtitle });
++    await player.load(state.points, videoMeta());
+     if (player !== fly) return; // replaced by a newer player while loading (aspect switched, new GPX)
+     renderMeta();
+     status('Ready. Tip: “Preload tiles” before playing = no holes in the map.', 0);
+@@ -246,6 +304,13 @@ async function loadGpxText(text: string, fallbackName: string) {
+     const t0 = gpx.points.find(p => p.time)?.time;
+     state.subtitle = t0 ? new Date(t0).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+     $('trackInfo').textContent = `${state.name} · ${gpx.points.length.toLocaleString('en-US')} points`;
++    // A new track brings its own name and date.
++    state.title = state.subtitleText = null;
++    const ti = opt<HTMLInputElement>('videoTitle'), su = opt<HTMLInputElement>('videoSubtitle');
++    if (ti) ti.value = state.name;
++    if (su) su.value = state.subtitle;
++    const sp = opt('speedHint');
++    if (sp) sp.textContent = t0 ? '' : 'This track has no times, so no speed can be shown.';
+     state.labels = state.waypoints;
+     await createPlayer();
+     if (state.labelsOn) void loadLabels();
+@@ -284,7 +349,9 @@ async function saveBlob(blob: Blob, filename: string) {
+ }
+ 
+ function slug() {
+-    return (state.name || 'trasa').normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'trasa';
++    const name = videoMeta().title || 'flyover';
++    return name.replace(/ä/gi, 'ae').replace(/ö/gi, 'oe').replace(/ü/gi, 'ue').replace(/ß/g, 'ss')
++        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'flyover';
+ }
+ 
+ async function runExport(kind: VideoFormat | 'png') {
+@@ -341,11 +408,13 @@ bmSelect.onchange = async () => {
+     showBasemapHint();
+     await apply({ basemap: basemapOpt() });
+ };
+-($('oneLevel') as HTMLInputElement).onchange = async e => {
++const oneLevelBox = opt<HTMLInputElement>('oneLevel');
++if (oneLevelBox) oneLevelBox.onchange = async e => {
+     state.oneLevel = (e.target as HTMLInputElement).checked;
+     await apply({ tileLod: tileLodOpt() });
+ };
+-($('maxzoom') as HTMLSelectElement).onchange = async e => {
++const maxzoomSel = opt<HTMLSelectElement>('maxzoom');
++if (maxzoomSel) maxzoomSel.onchange = async e => {
+     state.maxzoom = Number((e.target as HTMLSelectElement).value);
+     await apply({ basemap: basemapOpt() });
+ };
+@@ -437,6 +506,23 @@ $('preset').onclick = async e => {
+     await apply({ ghostTrail: state.ghost });
+ };
+ 
++const titleInput = opt<HTMLInputElement>('videoTitle');
++if (titleInput) titleInput.oninput = () => { state.title = titleInput.value.trim(); fly?.setMeta(videoMeta()); };
++const subtitleInput = opt<HTMLInputElement>('videoSubtitle');
++if (subtitleInput) subtitleInput.oninput = () => { state.subtitleText = subtitleInput.value.trim(); fly?.setMeta(videoMeta()); };
++for (const [id, key] of [['intro', 'intro'], ['outro', 'outro']] as const) {
++    const sel = opt<HTMLSelectElement>(id);
++    if (sel) sel.onchange = async () => {
++        state[key] = sel.value === '' ? null : Number(sel.value);
++        await apply({ flight: flightOptions() });
++    };
++}
++const speedSel = opt<HTMLSelectElement>('speed');
++if (speedSel) speedSel.onchange = async () => {
++    state.speed = speedSel.value as typeof state.speed;
++    await apply({ speed: state.speed === 'off' ? null : state.speed });
++};
++
+ $('play').onclick = () => fly?.toggle();
+ ($('scrub') as HTMLInputElement).oninput = e => {
+     if (!fly) return;
+@@ -468,7 +554,9 @@ $('exportWebm').onclick = () => runExport('webm');
+ $('exportPng').onclick = () => runExport('png');
+ $('cancel').onclick = () => abort?.abort();
+ addEventListener('keydown', e => {
+-    if (e.code === 'Space' && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); fly?.toggle(); }
++    // On a focused control the space bar operates that control, not the player.
++    const t = e.target as HTMLElement;
++    if (e.code === 'Space' && !t.closest?.('input, textarea, select, button, summary, a')) { e.preventDefault(); fly?.toggle(); }
+ });
+ 
+ // Default track (?gpx=… or the sample selector)
+diff --git a/site/README.md b/site/README.md
+new file mode 100644
+index 0000000..60ed074
+--- /dev/null
++++ b/site/README.md
+@@ -0,0 +1,18 @@
++# onlinetopomap.com/flyover
++
++`flyover.html` is the page served at https://onlinetopomap.com/flyover. It uses the site's
++`style.css`, header and menu, and loads the player from `dist/main.js`.
++
++Build the player for the site:
++
++    npm ci
++    node scripts/build.mjs --release
++
++Then upload to the web server, next to the existing files:
++
++- `site/flyover.html` → the page (replace the old one)
++- `demo/dist/main.js` → `dist/main.js`
++
++`maplibre-gl-worker.mjs` and `maplibre-gl.css` in `dist/` stay as they are.
++The logo in the video is the site's `/favicon-96.png`; it must stay on the same domain,
++otherwise the browser blocks the video export.
+diff --git a/site/flyover.html b/site/flyover.html
+new file mode 100644
+index 0000000..64f5b18
+--- /dev/null
++++ b/site/flyover.html
+@@ -0,0 +1,561 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
++<title>3D Flyover of your GPX Track | OnlineTopoMap</title>
++<meta name="description" content="Create a smooth 3D fly-over of your GPS track on the OnlineTopoMap topographic map – free, in your browser, with MP4/WebM video export.">
++<meta name="theme-color" content="#FFFFFF">
++<link rel="icon" href="https://onlinetopomap.com/favicon-96.png">
++<!-- Site stylesheet: adjust the path if the flyover page does not live in the web root -->
++<link rel="stylesheet" href="/style.css">
++<link rel="stylesheet" href="dist/maplibre-gl.css">
++<style>
++  /* Only the flyover app itself. Header, map switch, burger and menu come from style.css. */
++  html, body { height:100%; }
++  body { display:flex; flex-direction:column; }
++  .site-header { flex:0 0 auto; }
++  .fx-app [hidden] { display:none !important; }
++
++  .fx-app { flex:1; min-height:0; display:grid; grid-template-columns:360px minmax(0,1fr); }
++  .fx-app aside { display:flex; flex-direction:column; min-height:0; background:var(--bg-soft); border-right:1px solid var(--line); font-size:15px; line-height:1.45; }
++  .fx-scroll { flex:1; min-height:0; overflow:auto; padding:24px 24px 28px; }
++  .fx-app h1 { font-size:1.6rem; line-height:1.15; margin:0 0 6px; }
++  .fx-app .sub { color:var(--ink-soft); font-size:.9rem; margin:0; text-wrap:balance; }
++  .fx-app h2 { font-family:var(--f-display); font-size:1.02rem; letter-spacing:0; margin:28px 0 10px; font-weight:700; color:var(--ink); }
++  .fx-app :focus-visible { outline:3px solid var(--ink); outline-offset:2px; }
++
++  /* Buttons */
++  .fx-app .seg { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; }
++  .fx-app .seg button, .fx-app .fb { background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:999px; padding:.55em .8em; min-height:44px;
++    cursor:pointer; font:inherit; font-weight:600; font-size:.88rem; transition:border-color .15s, background .15s, color .15s; }
++  .fx-app .seg button:hover:not(:disabled), .fx-app .fb:hover:not(:disabled) { border-color:var(--ink); }
++  .fx-app .seg button[aria-pressed="true"] { background:var(--ink); border-color:var(--ink); color:#fff; }
++  .fx-app .fb.primary { background:var(--lime); border-color:var(--lime); color:var(--lime-ink); }
++  .fx-app .fb.primary:hover:not(:disabled) { border-color:var(--lime-ink); }
++  .fx-app .fb.big { width:100%; min-height:54px; font-size:1.05rem; font-weight:700; }
++  .fx-app button:disabled { opacity:.45; cursor:default; }
++  .fx-app .textlink { background:none; border:0; padding:6px 0; font:inherit; font-size:.88rem; font-weight:600; color:var(--ink); text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
++
++  /* Track */
++  .fx-app .drop { display:flex; align-items:center; gap:14px; width:100%; text-align:left; background:#fff; color:var(--ink); border:1.5px dashed #b9bcb3; border-radius:var(--radius); padding:16px; cursor:pointer; font:inherit; transition:border-color .15s; }
++  .fx-app .drop:hover:not(:disabled) { border-color:var(--ink); border-style:solid; }
++  .fx-app .drop svg { flex:none; width:28px; height:28px; }
++  .fx-app .drop b { display:block; font-weight:700; }
++  .fx-app .drop small { color:var(--ink-soft); font-size:.85rem; }
++  .fx-app .track { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:0 12px; margin-top:8px; font-size:.88rem; color:var(--ink-soft); overflow-wrap:anywhere; }
++  .fx-app .track .textlink { white-space:nowrap; }
++
++  .fx-app .private { display:flex; align-items:center; gap:6px; margin:8px 0 0; font-size:.85rem; color:var(--ink-soft); }
++  .fx-app .private svg { width:15px; height:15px; flex:none; }
++  .fx-app input[type=text] { width:100%; min-height:44px; background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:var(--radius-sm); padding:.5em .8em; font:inherit; font-size:16px; }
++  .fx-app input[type=text]:hover { border-color:var(--ink); }
++
++  /* Format */
++  .fx-app #aspect { gap:8px; }
++  .fx-app #aspect button { border-radius:var(--radius); padding:12px 6px 10px; display:flex; flex-direction:column; align-items:center; line-height:1.3; }
++  .fx-app #aspect .shape { height:36px; display:flex; align-items:center; margin-bottom:8px; }
++  .fx-app #aspect i { display:block; border:2px solid currentColor; border-radius:4px; }
++  .fx-app #aspect small { font-weight:500; font-size:.78rem; color:var(--ink-soft); }
++  .fx-app #aspect [aria-pressed="true"] small { color:#fff; }
++
++  /* More options */
++  .fx-more { margin-top:28px; border-top:1px solid var(--line); }
++  .fx-app summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; }
++  .fx-app summary::-webkit-details-marker { display:none; }
++  .fx-app summary::after { content:""; width:8px; height:8px; margin:-4px 4px 0 auto; border:solid var(--ink); border-width:0 2px 2px 0; transform:rotate(45deg); transition:transform .15s; }
++  .fx-app details[open] > summary::after { transform:rotate(225deg); margin-top:4px; }
++  .fx-more > summary { padding:16px 0; min-height:44px; font-weight:700; }
++  .fx-more > summary small { display:block; font-weight:400; font-size:.85rem; color:var(--ink-soft); }
++  .fx-app .changed { background:var(--ink); color:#fff; font-size:.75rem; font-weight:600; border-radius:999px; padding:2px 9px; white-space:nowrap; }
++  .fx-app h3 { font-family:var(--f-display); font-size:.95rem; font-weight:700; margin:26px 0 10px; padding-top:18px; border-top:1px solid var(--line); }
++  .fx-app h3:first-of-type { margin-top:4px; padding-top:8px; border-top:0; }
++  .fx-app .row { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin:16px 0 6px; font-size:.88rem; font-weight:500; color:var(--ink); }
++  .fx-app .row b { font-weight:500; font-size:.85rem; color:var(--ink-soft); font-variant-numeric:tabular-nums; }
++  .fx-app select { width:100%; min-height:44px; background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:var(--radius-sm); padding:.5em .7em; font:inherit; font-size:.9rem; }
++  .fx-app input[type=range] { width:100%; accent-color:var(--ink); height:28px; margin:0; }
++  .fx-app .check { display:flex; gap:10px; align-items:center; min-height:44px; font-size:.9rem; color:var(--ink); cursor:pointer; }
++  .fx-app .check input { accent-color:var(--ink); width:18px; height:18px; flex:none; margin:0; }
++  .fx-app .hint { font-size:.8rem; color:var(--ink-soft); margin-top:4px; }
++  .fx-app .indent { padding-left:28px; }
++  .fx-app .indent .row { margin-top:4px; }
++  .fx-app .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
++  .fx-app .grid2.labeled { margin-top:16px; }
++  .fx-app .grid2.labeled label { display:flex; flex-direction:column; gap:6px; font-size:.88rem; font-weight:500; }
++  .fx-app .tech { margin-top:24px; font-size:.85rem; color:var(--ink-soft); }
++  .fx-app .tech summary { min-height:44px; }
++  .fx-app .meta { font-size:.8rem; display:grid; grid-template-columns:auto 1fr; gap:4px 12px; }
++  .fx-app .credit { margin-top:28px; font-size:.75rem; color:var(--ink-soft); }
++  .fx-app .credit a { text-decoration:underline; }
++
++  /* Create video: always in view */
++  .fx-foot { flex:none; background:#fff; border-top:1px solid var(--line); padding:16px 24px calc(16px + env(safe-area-inset-bottom)); }
++  .fx-app .note { margin:8px 0 0; text-align:center; font-size:.82rem; color:var(--ink-soft); min-height:1.45em; }
++  .fx-app .error { margin:0 0 12px; padding:10px 12px; border-radius:var(--radius-sm); background:#FFEDE8; color:#7A2410; font-size:.88rem; overflow-wrap:anywhere; }
++  .fx-app .working { display:grid; grid-template-columns:1fr auto; gap:0 14px; align-items:center; }
++  .fx-app .working strong { font-size:.95rem; font-variant-numeric:tabular-nums; }
++  .fx-app .working .note { text-align:left; grid-column:1/-1; }
++  .fx-app .progress { grid-column:1/-1; height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin-top:10px; }
++  .fx-app .progress i { display:block; height:100%; width:0; background:var(--ink); transition:width .1s; }
++  .fx-app #downloads a { flex:1 0 100%; color:var(--ink); font-weight:600; font-size:.85rem; text-decoration:underline; text-underline-offset:3px; padding:6px 0; overflow-wrap:anywhere; }
++  .fx-app #downloads a:first-child { background:var(--ink); color:#fff; text-decoration:none; text-align:center; border-radius:27px; padding:15px 18px; font-size:.95rem; flex:1 1 0; min-width:0; }
++  .fx-app #downloads #shareVideo { flex:none; min-height:54px; padding:0 24px; font-size:.95rem; }
++  .fx-app #downloads:not(:empty) { margin-bottom:10px; }
++  .fx-app #downloads { display:flex; flex-wrap:wrap; gap:0 8px; max-height:30vh; overflow:auto; }
++
++  /* Map and player */
++  .fx-app main { display:grid; grid-template-rows:minmax(0,1fr) auto; min-width:0; min-height:0; }
++  .fx-stage { position:relative; margin:16px; min-height:0; border-radius:var(--radius); overflow:hidden; background:#e4e2d8; }
++  #stage { position:absolute; inset:0; }
++  .fx-app #bigPlay { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:84px; height:84px; padding:0; border:0; border-radius:50%; background:var(--lime); color:var(--lime-ink); cursor:pointer; box-shadow:0 6px 24px rgba(20,23,26,.28); z-index:5; display:grid; place-items:center; }
++  .fx-app #bigPlay svg { width:34px; height:34px; margin-left:5px; }
++  .fx-app #bigPlay:hover { background:#c9ee2a; }
++  .fx-app .pill { position:absolute; left:50%; top:16px; transform:translateX(-50%); z-index:5; background:var(--ink); color:#fff; font-size:.85rem; font-weight:500; padding:8px 16px; border-radius:999px; white-space:nowrap; pointer-events:none; }
++  .fx-app .dropping { position:absolute; inset:0; z-index:9; display:grid; place-items:center; background:rgba(214,250,59,.92); color:var(--lime-ink); font-family:var(--f-display); font-size:1.5rem; font-weight:700; pointer-events:none; }
++  .fx-app .bar { display:flex; gap:14px; align-items:center; padding:0 16px 16px; }
++  .fx-app .bar #play { min-width:112px; }
++  .fx-app .bar input[type=range] { flex:1; min-width:0; }
++  .fx-app .time { font-size:.85rem; font-variant-numeric:tabular-nums; color:var(--ink-soft); min-width:92px; text-align:right; }
++
++  /* Small screens: map on top, controls below, page scrolls, "Create video" stays at the bottom edge */
++  @media (max-width:860px) {
++    html, body { height:auto; min-height:100%; }
++    .fx-app { display:flex; flex-direction:column; }
++    .fx-app main { order:-1; height:46vh; height:46svh; min-height:300px; }
++    .fx-stage { margin:10px 12px; }
++    .fx-app .bar { padding:0 12px 10px; gap:10px; }
++    .fx-app .bar #play { min-width:100px; }
++    .fx-app .time { min-width:0; }
++    .fx-app aside { border-right:0; border-top:1px solid var(--line); }
++    .fx-scroll { overflow:visible; padding:20px 16px 24px; }
++    .fx-foot { position:sticky; bottom:0; z-index:20; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
++    .fx-app h1 { font-size:1.4rem; }
++    .fx-app h2 { margin-top:20px; }
++    .fx-scroll { padding-top:16px; }
++    .fx-app .fb.big { min-height:50px; }
++    .fx-app .note { margin-top:6px; }
++    .fx-app #bigPlay { width:68px; height:68px; }
++  }
++  @media (hover:none) { .fx-app .drop small { display:none; } }
++  @media (prefers-reduced-motion:reduce) { .fx-app * { transition:none !important; } }
++</style>
++</head>
++<body>
++
++<header class="site-header">
++  <div class="nav">
++    <a class="brand" href="https://onlinetopomap.com/home.html">
++      <img class="brand-icon" src="https://onlinetopomap.com/favicon-96.png" alt="">OnlineTopoMap
++    </a>
++
++    <nav class="map-switch" aria-label="Map styles">
++      <a class="ms-btn" href="https://onlinetopomap.com/index.html?style=topo" title="Topographic Map"><span class="ms-long">Topographic Map</span><span class="ms-short">Topo</span></a>
++      <a class="ms-btn" href="https://onlinetopomap.com/relief.html" title="Relief Map"><span class="ms-long">Relief Map</span><span class="ms-short">Relief</span></a>
++      <a class="ms-btn" href="https://onlinetopomap.com/3d.html" title="3D Map"><span class="ms-long">3D Map</span><span class="ms-short">3D</span></a>
++      <a class="ms-btn is-active" href="#" aria-current="page" title="3D Flyover"><span class="ms-long">Flyover</span><span class="ms-short">Flyover</span></a>
++    </nav>
++
++    <div class="nav-right">
++      <div class="share" id="share">
++        <button class="share-btn" type="button" id="shareBtn" aria-expanded="false" aria-haspopup="true">
++          <svg class="share-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/></svg>
++          <span class="share-label">Share</span>
++        </button>
++        <div class="share-menu" id="shareMenu" hidden>
++          <button class="share-item" type="button" data-net="native" hidden>Share…</button>
++          <button class="share-item" type="button" data-net="copy">Copy link</button>
++        </div>
++      </div>
++
++      <span class="social-links">
++        <a class="social-link" href="https://www.instagram.com/top_o_map/" title="OnlineTopoMap on Instagram"><img src="https://onlinetopomap.com/social-icons/instagram.png" alt="Instagram"></a>
++        <a class="social-link" href="https://www.facebook.com/profile.php?id=61597412302030" title="OnlineTopoMap on Facebook"><img src="https://onlinetopomap.com/social-icons/facebook.png" alt="Facebook"></a>
++        <a class="social-link" href="https://www.reddit.com/r/Top_O_Map/" title="OnlineTopoMap on Reddit"><img src="https://onlinetopomap.com/social-icons/reddit.svg" alt="Reddit"></a>
++      </span>
++
++      <span class="lang-switch">
++        <span class="lang-opt is-active" lang="en">EN</span>
++        <a class="lang-opt" lang="de" href="https://onlinetopomap.de/" title="Deutsche Version">DE</a>
++      </span>
++
++      <button class="burger" type="button" id="burger" aria-expanded="false" aria-controls="menu">
++        <span class="burger-label">Menu</span>
++        <span class="burger-icon" aria-hidden="true"><span></span><span></span></span>
++      </button>
++    </div>
++  </div>
++</header>
++
++<div class="menu-overlay" id="menu" aria-hidden="true">
++  <div class="menu-overlay-inner">
++    <nav aria-label="Menu">
++      <ul class="menu-links">
++        <li><a href="https://onlinetopomap.com/index.html">Map <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/home.html">Home <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/regions-cities.html">Regions &amp; Cities <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/about-us.html">About us <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/faq.html">FAQ <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/support-us.html">Support us <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/contact-us.html">Contact us <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/legal-notice.html">Legal notice <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/privacy-policy.html">Privacy policy <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/disclaimer.html">Disclaimer <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/terms-and-conditions.html">Terms &amp; conditions <span class="arrow">→</span></a></li>
++        <li><a href="https://onlinetopomap.com/sources.html">Data sources <span class="arrow">→</span></a></li>
++        <li><a href="#" id="privacySettings">Privacy settings</a></li>
++      </ul>
++    </nav>
++    <div class="menu-meta">
++      <div class="menu-maps">
++        <div class="menu-maps-title">Map styles</div>
++        <a class="menu-map-link" href="https://onlinetopomap.com/index.html?style=topo">Topographic Map <span class="arrow">→</span></a>
++        <a class="menu-map-link" href="https://onlinetopomap.com/relief.html">Relief Map <span class="arrow">→</span></a>
++        <a class="menu-map-link" href="https://onlinetopomap.com/3d.html">3D Map <span class="arrow">→</span></a>
++      </div>
++      <span class="eyebrow">OnlineTopoMap</span>
++      <p>Worldwide, free, no sign-up. Choose the map style that suits your trip.</p>
++      <div class="menu-social">
++        <span class="menu-maps-title">Follow us</span>
++        <div class="menu-social-links">
++          <a class="menu-social-link" href="https://www.instagram.com/top_o_map/"><img src="https://onlinetopomap.com/social-icons/instagram.png" alt="">Instagram</a>
++          <a class="menu-social-link" href="https://www.facebook.com/profile.php?id=61597412302030"><img src="https://onlinetopomap.com/social-icons/facebook.png" alt="">Facebook</a>
++          <a class="menu-social-link" href="https://www.reddit.com/r/Top_O_Map/"><img src="https://onlinetopomap.com/social-icons/reddit.svg" alt="">Reddit</a>
++        </div>
++      </div>
++      <a class="contact-link" href="https://onlinetopomap.de/">Deutsche Version →</a>
++    </div>
++  </div>
++</div>
++
++<div class="fx-app" id="fx">
++  <aside>
++    <div class="fx-scroll">
++      <h1>3D Flyover</h1>
++      <p class="sub">Turn your GPX track into a 3D video. Free, no sign-up.</p>
++
++      <h2>1. Your track</h2>
++      <input type="file" id="gpx" accept=".gpx" hidden>
++      <button class="drop" id="openGpx" type="button">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
++        <span><b>Open GPX file</b><small>or drop it anywhere on this page</small></span>
++      </button>
++      <p class="private"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Your GPX file stays on your device.</p>
++      <div class="track">
++        <span><span id="exampleTag">Example: </span><span id="trackInfo">loading…</span></span>
++        <button class="textlink" id="backToExample" type="button" hidden>Back to the example</button>
++      </div>
++      <!-- Read by main.js. Make it visible again once there is more than one sample. -->
++      <select id="sample" hidden autocomplete="off"><option value="AlpedHuez.gpx" selected>Alpe d'Huez climb</option></select>
++
++      <div id="titleBox">
++        <label class="row" for="videoTitle">Title in the video</label>
++        <input type="text" id="videoTitle" maxlength="60" autocomplete="off" enterkeyhint="next">
++        <label class="row" for="videoSubtitle">Subtitle</label>
++        <input type="text" id="videoSubtitle" maxlength="80" autocomplete="off" enterkeyhint="done" placeholder="e.g. date, club, event">
++      </div>
++
++      <h2>2. Video format</h2>
++      <div class="seg" id="aspect">
++        <button type="button" data-v="story" aria-pressed="false"><span class="shape"><i style="width:20px;height:36px"></i></span>Story<small>9:16</small></button>
++        <button type="button" data-v="feed" aria-pressed="true"><span class="shape"><i style="width:27px;height:34px"></i></span>Feed<small>4:5</small></button>
++        <button type="button" data-v="wide" aria-pressed="false"><span class="shape"><i style="width:46px;height:26px"></i></span>Wide<small>16:9</small></button>
++      </div>
++
++      <details class="fx-more" id="more">
++        <summary><span>More options<small>Map, camera, labels, file types</small></span><span class="changed" id="changed" hidden></span></summary>
++
++        <h3>Map</h3>
++        <select id="basemap" aria-label="Basemap" autocomplete="off"></select>
++        <div class="hint" id="basemapHint"></div>
++        <div class="row">View</div>
++        <div class="seg" id="mode">
++          <button type="button" data-v="3d" aria-pressed="true">3D terrain</button>
++          <button type="button" data-v="2d" aria-pressed="false">2D map</button>
++        </div>
++        <label class="row" for="exaggeration">Terrain height <b id="exLabel">1.0×</b></label>
++        <input type="range" id="exaggeration" min="1" max="2.5" step="0.1" value="1" autocomplete="off">
++        <label class="check"><input type="checkbox" id="snow" autocomplete="off"> Winter landscape</label>
++        <div class="indent" id="snowBox" hidden>
++          <label class="row" for="snowline">Snow above <b id="snowlineLabel">1000 m a.s.l.</b></label>
++          <input type="range" id="snowline" min="0" max="3000" step="100" value="1000" autocomplete="off">
++        </div>
++        <label class="row" for="maxzoom">Map detail</label>
++        <select id="maxzoom" autocomplete="off">
++          <option value="0" selected>Automatic (recommended)</option>
++          <option value="16">Zoom 16, very sharp</option>
++          <option value="15">Zoom 15</option>
++          <option value="14">Zoom 14</option>
++          <option value="13">Zoom 13</option>
++          <option value="12">Zoom 12</option>
++          <option value="11">Zoom 11</option>
++          <option value="10">Zoom 10, coloured relief</option>
++        </select>
++        <div class="hint">Lower levels load faster but look softer up close.</div>
++        <label class="check"><input type="checkbox" id="oneLevel" checked autocomplete="off"> Even sharpness across the picture</label>
++        <div class="hint indent">Only in 3D. Loads more map tiles.</div>
++
++        <h3>Camera</h3>
++        <div class="seg" id="camera">
++          <button type="button" data-v="follow" aria-pressed="true">Follow track</button>
++          <button type="button" data-v="static" aria-pressed="false">Whole route</button>
++        </div>
++        <div class="row">Flight style</div>
++        <div class="seg" id="preset">
++          <button type="button" data-v="drone" aria-pressed="true">Drone</button>
++          <button type="button" data-v="low" aria-pressed="false">Low</button>
++          <button type="button" data-v="overview" aria-pressed="false">Overview</button>
++        </div>
++        <label class="row" for="duration">Video length <b id="durLabel">auto</b></label>
++        <input type="range" id="duration" min="0" max="180" step="1" value="0" autocomplete="off">
++        <div class="hint">Far left: chosen automatically to suit your track.</div>
++        <div class="grid2 labeled">
++          <label>Intro<select id="intro" autocomplete="off">
++            <option value="" selected>Automatic</option><option value="0">None</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option>
++          </select></label>
++          <label>Outro<select id="outro" autocomplete="off">
++            <option value="" selected>Automatic</option><option value="0">None</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option>
++          </select></label>
++        </div>
++        <div class="hint">Intro: from the overview down to the start. Outro: back up over the whole route.</div>
++
++        <h3>Shown in the video</h3>
++        <label class="check"><input type="checkbox" id="labels" checked autocomplete="off"> Names of towns and peaks</label>
++        <div class="indent" id="reachBox">
++          <label class="row" for="reach">Distance from track <b id="reachLabel">villages within 400 m</b></label>
++          <input type="range" id="reach" min="5" max="400" step="5" value="100" autocomplete="off">
++        </div>
++        <label class="check"><input type="checkbox" id="profile" checked autocomplete="off"> Elevation profile</label>
++        <label class="row" for="speed">Speed</label>
++        <select id="speed" autocomplete="off">
++          <option value="off" selected>Don't show</option>
++          <option value="current">Current speed</option>
++          <option value="max">Top speed (e.g. on descents)</option>
++        </select>
++        <div class="hint" id="speedHint"></div>
++        <label class="check"><input type="checkbox" id="ghost" checked autocomplete="off"> Faint line for the route ahead</label>
++        <label class="check"><input type="checkbox" id="stops" autocomplete="off"> Photo stops (3 sample stops)</label>
++
++        <h3>Other file types</h3>
++        <div class="grid2">
++          <button class="fb" id="exportPng" type="button">Image (PNG)</button>
++          <button class="fb" id="exportWebm" type="button">Video (WebM)</button>
++        </div>
++        <button class="fb" id="prefetch" type="button" style="width:100%;margin-top:8px">Preload map for a smooth preview</button>
++
++        <details class="tech"><summary>Technical details</summary><div class="meta" id="meta"></div></details>
++        <button class="textlink" id="reset" type="button" hidden>Reset to standard settings</button>
++      </details>
++
++      <div class="credit">Map data: © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> contributors | Elevation data: <a href="https://top-o-map.de/quellen.html">Copernicus, Sonny</a> | Style based on: © <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>) | Provided by: <a href="https://top-o-map.de">Top-O-Map</a><br>Flyover player based on <a href="https://github.com/zpracny/trail-flyover">Trail Flyover</a> (MIT)</div>
++    </div>
++
++    <div class="fx-foot">
++      <p class="error" id="error" role="alert" hidden></p>
++      <div id="downloads"></div>
++      <button class="fb primary" id="shareVideo" type="button" hidden>Share</button>
++      <div id="idleBox">
++        <button class="fb primary big" id="exportMp4" type="button">Create video</button>
++        <p class="note" id="videoNote"></p>
++      </div>
++      <div class="working" id="workBox" hidden>
++        <strong id="workText"></strong>
++        <button class="fb" id="cancel" type="button" disabled>Cancel</button>
++        <div class="progress"><i id="progress"></i></div>
++        <p class="note">Please keep this tab open until it is done.</p>
++      </div>
++      <div id="status" hidden></div>
++    </div>
++  </aside>
++  <main>
++    <div class="fx-stage" id="stageWrap">
++      <div id="stage"></div>
++      <button id="bigPlay" type="button" aria-label="Play preview" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.5v17a1 1 0 0 0 1.5.86l14-8.5a1 1 0 0 0 0-1.72l-14-8.5A1 1 0 0 0 6 3.5z"/></svg></button>
++      <div class="pill" id="loading">Loading map…</div>
++      <div class="dropping" id="dropping" hidden>Drop your GPX file</div>
++    </div>
++    <div class="bar">
++      <button class="fb" id="play" type="button">▶ Play</button>
++      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Position in the video" autocomplete="off">
++      <span class="time" id="time">0.0 / 0.0 s</span>
++    </div>
++  </main>
++</div>
++
++<script>
++  // Simple mode for the flyover. main.js is unchanged and keeps driving the same element ids;
++  // this script only translates its state (status text, busy, time) into the simpler interface.
++  (function () {
++    var $ = function (id) { return document.getElementById(id); };
++    var watch = function (id, fn, opt) { new MutationObserver(fn).observe($(id), opt || { childList: true, characterData: true, subtree: true }); };
++    var ownTrack = false, pendingFile = false, ready = false;
++
++    // ---- Busy, status, errors ----
++    function busy() { return !$('cancel').disabled; }
++    function friendly(msg) {
++      if (/neobsahuje trasu/.test(msg)) return 'This file contains no route. Please choose a GPX file with a recorded or planned track.';
++      if (/WebGL/i.test(msg)) return 'Your browser cannot show the 3D map (WebGL2 is missing). Please try an up-to-date Chrome, Edge, Firefox or Safari.';
++      return msg.replace(/^Error:\s*/, '');
++    }
++    function refresh() {
++      var msg = $('status').textContent, b = busy();
++      var isError = /^Error:|^The \?gpx=/.test(msg);
++      var preparing = /^(Preparing|Planning|Loading)/.test(msg);
++      var t = $('time').textContent.split('/'), total = parseFloat(t[1]) || 0;
++      ready = !preparing && total > 0;   // a planned flight has a length
++      $('idleBox').hidden = b; $('workBox').hidden = !b;
++      if (b && msg) $('workText').textContent = msg.replace('Rendering the video', 'Creating your video').replace('Rendering the image', 'Creating your image').replace('Preloading tiles', 'Preloading the map').replace(' %', '%');
++      var err = isError ? friendly(msg) : '';
++      if ($('error').textContent !== err) $('error').textContent = err;
++      $('error').hidden = !err;
++      $('loading').hidden = !preparing || b;
++      $('bigPlay').hidden = b || !ready || !total || parseFloat(t[0]) > 0 || /Pause/.test($('play').textContent);
++      $('videoNote').textContent = !ready ? '' : 'MP4, ' + Math.round(total) + ' seconds' +
++        (/could not be loaded/.test(msg) ? ', without place names' : '');
++      if (!b) $('exportMp4').disabled = !ready;
++    }
++    ['status', 'time', 'play'].forEach(function (id) { watch(id, refresh); });
++    watch('cancel', refresh, { attributes: true, attributeFilter: ['disabled'] });
++    $('bigPlay').onclick = function () { $('play').click(); $('play').focus({ preventScroll: true }); };
++
++    // ---- Track: own file, example, drag and drop ----
++    function showSource() { $('exampleTag').hidden = ownTrack; $('backToExample').hidden = !ownTrack; }
++    if (/[?&]gpx=/.test(location.search)) ownTrack = true;
++    showSource();
++    // main.js writes the track info only after a file was read successfully
++    watch('trackInfo', function () { if (pendingFile) { ownTrack = true; pendingFile = false; } showSource(); });
++    $('gpx').addEventListener('click', function () { this.value = ''; });   // the same file can be chosen again
++    $('gpx').addEventListener('change', function () { pendingFile = this.files.length > 0; });
++    $('backToExample').onclick = function () {
++      ownTrack = pendingFile = false;
++      $('sample').value = 'AlpedHuez.gpx';
++      $('sample').dispatchEvent(new Event('change'));
++    };
++    var depth = 0;
++    function hasFile(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0; }
++    addEventListener('dragenter', function (e) { if (hasFile(e)) { depth++; $('dropping').hidden = busy(); } });
++    addEventListener('dragleave', function (e) { if (hasFile(e) && --depth <= 0) { depth = 0; $('dropping').hidden = true; } });
++    addEventListener('dragover', function (e) { if (hasFile(e)) e.preventDefault(); });
++    addEventListener('drop', function (e) {
++      if (!hasFile(e)) return;
++      e.preventDefault(); depth = 0; $('dropping').hidden = true;
++      var f = e.dataTransfer.files[0];
++      if (!f || busy()) return;
++      if (!/\.gpx$/i.test(f.name)) { $('status').textContent = 'Error: Please use a GPX file (.gpx).'; return; }
++      var dt = new DataTransfer(); dt.items.add(f);
++      $('gpx').files = dt.files;
++      $('gpx').dispatchEvent(new Event('change'));
++    });
++
++    // ---- Finished files: short button text, and the system share sheet where it exists ----
++    var lastHref = '', shareFile = null;
++    new MutationObserver(function () {
++      var a = $('downloads').querySelector('a');
++      if (!a || a.href === lastHref) return;
++      lastHref = a.href; shareFile = null; $('shareVideo').hidden = true;
++      var before = $('downloads').querySelector('a[data-full]');   // older files show their full name again
++      if (before) { before.textContent = before.dataset.full; before.removeAttribute('data-full'); }
++      a.dataset.full = a.textContent;
++      a.textContent = '\u2B07 Download ' + (/\.png$/.test(a.download) ? 'image' : 'video') + (a.textContent.match(/ \([^()]*MB\)$/) || [''])[0];
++      a.insertAdjacentElement('afterend', $('shareVideo'));
++      if (!navigator.canShare) return;
++      fetch(a.href).then(function (r) { return r.blob(); }).then(function (blob) {
++        if (a.href !== lastHref) return;
++        var file = new File([blob], a.download, { type: blob.type.split(';')[0] });
++        if (navigator.canShare({ files: [file] })) { shareFile = file; $('shareVideo').hidden = false; }
++      }).catch(function () {});
++    }).observe($('downloads'), { childList: true });
++    $('shareVideo').onclick = function () {
++      if (shareFile) navigator.share({ files: [shareFile] }).catch(function (e) {
++        if (e.name !== 'AbortError') $('status').textContent = 'Error: Sharing did not work. Please download the file and share it from there.';
++      });
++    };
++
++    // ---- More options: what differs from the standard, and the way back ----
++    var SEG = { mode: '3d', camera: 'follow', preset: 'drone' };
++    var INPUTS = ['exaggeration', 'snow', 'snowline', 'oneLevel', 'duration', 'labels', 'reach', 'profile', 'ghost', 'stops'];
++    var SELECTS = { basemap: 'otm-2x', maxzoom: '0', intro: '', outro: '', speed: 'off' };
++    function differs() {
++      var list = [];
++      Object.keys(SEG).forEach(function (id) {
++        var std = $(id).querySelector('[data-v="' + SEG[id] + '"]');
++        if (std.getAttribute('aria-pressed') !== 'true') list.push(function () { std.click(); });
++      });
++      Object.keys(SELECTS).forEach(function (id) {
++        if ($(id).value !== SELECTS[id]) list.push(function () { $(id).value = SELECTS[id]; $(id).dispatchEvent(new Event('change')); });
++      });
++      INPUTS.forEach(function (id) {
++        var el = $(id), box = el.type === 'checkbox';
++        if (box ? el.checked === el.defaultChecked : el.value === el.defaultValue) return;
++        if ((id === 'snowline' && !$('snow').checked) || (id === 'reach' && !$('labels').checked)) return;   // has no effect right now
++        list.push(function () {
++          if (box) el.checked = el.defaultChecked; else el.value = el.defaultValue;
++          el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change'));
++        });
++      });
++      return list;
++    }
++    function count() {
++      var n = differs().length;
++      $('changed').textContent = n + ' changed'; $('changed').hidden = $('reset').hidden = !n;
++      $('reachBox').hidden = !$('labels').checked;
++    }
++    $('more').addEventListener('change', count);
++    $('more').addEventListener('click', function () { setTimeout(count, 0); });
++    $('reset').onclick = function () { differs().forEach(function (f) { f(); }); count(); $('more').querySelector('summary').focus(); };
++
++    // main.js uses the space bar for play/pause everywhere. On a focused control it should operate that control.
++    addEventListener('keydown', function (e) {
++      if (e.code === 'Space' && e.target.closest && e.target.closest('button, summary, select, a')) e.stopPropagation();
++    }, true);
++
++    refresh(); count();
++  })();
++</script>
++
++<script>
++  // Header height for the fullscreen menu (style.css expects --header-h to be measured live)
++  // Menu, share and privacy link live outside <aside>, so the export code never disables them.
++  (function () {
++    var body = document.body, header = document.querySelector('.site-header');
++    var burger = document.getElementById('burger'), menu = document.getElementById('menu');
++
++    function measure() { document.documentElement.style.setProperty('--header-h', header.offsetHeight + 'px'); }
++    measure(); addEventListener('resize', measure);
++
++    function setMenu(open) {
++      body.classList.toggle('menu-open', open);
++      menu.setAttribute('aria-hidden', String(!open));
++      burger.setAttribute('aria-expanded', String(open));
++    }
++    burger.addEventListener('click', function () { setMenu(!body.classList.contains('menu-open')); });
++    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { setMenu(false); setShare(false); } });
++
++    // Share menu
++    var share = document.getElementById('share'), shareBtn = document.getElementById('shareBtn'), shareMenu = document.getElementById('shareMenu');
++    var url = location.href.split('#')[0];
++    function setShare(open) {
++      shareMenu.hidden = !open; share.classList.toggle('is-open', open); shareBtn.setAttribute('aria-expanded', String(open));
++    }
++    var nativeItem = shareMenu.querySelector('[data-net="native"]');
++    if (navigator.share) nativeItem.hidden = false;
++    shareBtn.addEventListener('click', function (e) { e.stopPropagation(); setShare(shareMenu.hidden); });
++    document.addEventListener('click', function (e) { if (!share.contains(e.target)) setShare(false); });
++    nativeItem.addEventListener('click', function () { navigator.share({ title: document.title, url: url }).catch(function () {}); setShare(false); });
++    shareMenu.querySelector('[data-net="copy"]').addEventListener('click', function () {
++      var item = this, old = item.textContent;
++      (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(function () {
++        item.textContent = 'Link copied'; item.classList.add('is-done');
++        setTimeout(function () { item.textContent = old; item.classList.remove('is-done'); setShare(false); }, 1200);
++      }).catch(function () { prompt('Link', url); });
++    });
++
++    // "Privacy settings": hook this up to your consent.js (the function name depends on your script)
++    document.getElementById('privacySettings').addEventListener('click', function (e) {
++      e.preventDefault(); setMenu(false);
++      if (window.otmConsent && typeof window.otmConsent.open === 'function') window.otmConsent.open();
++    });
++  })();
++</script>
++<script type="module" src="dist/main.js"></script>
++</body>
++</html>
+diff --git a/src/core/flightPlan.ts b/src/core/flightPlan.ts
+index f681c22..284600d 100644
+--- a/src/core/flightPlan.ts
++++ b/src/core/flightPlan.ts
+@@ -203,6 +203,10 @@ export interface TrackStats {
+     moving: number | null;
+     /** Elevation at the tip (metres, real — not exaggerated), NaN if unknown. */
+     elevation: number;
++    /** Ground speed at the tip in m/s (GPS glitches filtered, averaged over about 10 s), or null without times. */
++    speed: number | null;
++    /** Highest `speed` so far along the track (m/s), or null without times. */
++    maxSpeed: number | null;
+ }
+ 
+ export interface FlightPlan {
+@@ -286,8 +290,9 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+     for (let i = 1; i < pts.length; i++) rawDist[i] = rawDist[i - 1] + haversine(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+     const rawTime = Number.isFinite(ts[0]) && Number.isFinite(ts[pts.length - 1]) ? fillGaps(ts) : null;
+     const rawMoving = rawTime ? movingTime(pts, rawTime) : null;
++    const rawSpeed = rawTime ? groundSpeed(rawDist, rawTime) : null;
+ 
+-    const rs = resampleUniform(xs, ys, es, ts, clamp(rawLen / 4000, 4, 30), rawMoving ? [rawDist, rawMoving] : [rawDist]);
++    const rs = resampleUniform(xs, ys, es, ts, clamp(rawLen / 4000, 4, 30), rawMoving && rawSpeed ? [rawDist, rawMoving, rawSpeed] : [rawDist]);
+     const n = rs.x.length;
+     const step = rs.step;
+     const L = rs.length;
+@@ -322,6 +327,9 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+         ascent[i] = ascent[i - 1] + Math.max(0, ascentSrc[i] - ascentSrc[i - 1]);
+     }
+     const timeFilled = rawTime ? fillGaps(rs.time) : null;
++    const speedAt = rawSpeed ? rs.extra[2] : null;
++    const speedMax = speedAt ? new Float64Array(n) : null;
++    if (speedAt && speedMax) for (let i = 0; i < n; i++) speedMax[i] = Math.max(i ? speedMax[i - 1] : 0, speedAt[i]);
+ 
+     // --- Timing & camera parameters -----------------------------------------
+     const lengthKm = geoCum[n - 1] / 1000;
+@@ -893,6 +901,9 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+                 elapsed: timeFilled ? (sampleAt(timeFilled, i) - timeFilled[0]) / 1000 : null,
+                 moving: movingCum ? sampleAt(movingCum, i) : null,
+                 elevation: sampleAt(displayEle, i),
++                speed: speedAt ? sampleAt(speedAt, i) : null,
++                // The running maximum steps at whole samples: interpolating it would start to rise before the peak.
++                maxSpeed: speedMax ? speedMax[Math.min(n - 1, Math.max(0, Math.floor(i)))] : null,
+             };
+         },
+     };
+@@ -933,6 +944,52 @@ function indexOfValue(arr: ArrayLike<number>, value: number): number {
+  * Cumulative moving time (s) per point. A segment counts as moving when the net displacement
+  * over a ~8-point window is faster than 0.4 m/s — net, so GPS jitter during a stop cancels out.
+  */
++/**
++ * Ground speed (m/s) at every recorded point, robust against GPS glitches.
++ * 1. Speeds of the single segments; a segment far off the median of its neighbours (Hampel filter,
++ *    about ±10 segments) is a glitch and gets the median instead. Gaps over 30 s are pauses, not motion.
++ * 2. Distance over time in a window of about 10 s around each point.
++ */
++export function groundSpeed(dist: Float64Array, time: Float64Array, window = 10): Float64Array {
++    const n = dist.length;
++    const out = new Float64Array(n);
++    if (n < 2) return out;
++    const dt = new Float64Array(n), v = new Float64Array(n);
++    for (let i = 1; i < n; i++) {
++        dt[i] = Math.max(0, (time[i] - time[i - 1]) / 1000);
++        v[i] = dt[i] > 0 && dt[i] <= 30 ? (dist[i] - dist[i - 1]) / dt[i] : NaN;
++    }
++    const clean = new Float64Array(n);
++    const K = 10;
++    for (let i = 1; i < n; i++) {
++        const near: number[] = [];
++        for (let j = Math.max(1, i - K); j <= Math.min(n - 1, i + K); j++) if (Number.isFinite(v[j])) near.push(v[j]);
++        if (!Number.isFinite(v[i]) || !near.length) { clean[i] = NaN; continue; }
++        near.sort((a, b) => a - b);
++        const med = near[near.length >> 1];
++        const dev = near.map(x => Math.abs(x - med)).sort((a, b) => a - b);
++        const mad = Math.max(0.5, 1.4826 * dev[dev.length >> 1]);
++        // Also cap what no bike or skier reaches (150 km/h): a lone glitch in a short track has few neighbours.
++        clean[i] = Math.abs(v[i] - med) > 4 * mad || v[i] > 41.7 ? Math.min(med, 41.7) : v[i];
++    }
++    // Windowed average from prefix sums over the segments that count (no pauses, no gaps).
++    const cd = new Float64Array(n), ct = new Float64Array(n);
++    for (let i = 1; i < n; i++) {
++        const ok = Number.isFinite(clean[i]);
++        cd[i] = cd[i - 1] + (ok ? clean[i] * dt[i] : 0);
++        ct[i] = ct[i - 1] + (ok ? dt[i] : 0);
++    }
++    let a = 0, b = 0;
++    for (let i = 0; i < n; i++) {
++        while (a < i && (time[i] - time[a + 1]) / 1000 >= window / 2) a++;
++        if (b < i) b = i;
++        while (b < n - 1 && (time[b + 1] - time[i]) / 1000 <= window / 2) b++;
++        const T = ct[b] - ct[a];
++        out[i] = T >= 1 ? (cd[b] - cd[a]) / T : 0;
++    }
++    return out;
++}
++
+ function movingTime(pts: TrackPoint[], time: Float64Array): Float64Array {
+     const n = pts.length;
+     const out = new Float64Array(n);
+diff --git a/src/core/i18n.ts b/src/core/i18n.ts
+index ab1bd8d..ffdbd58 100644
+--- a/src/core/i18n.ts
++++ b/src/core/i18n.ts
+@@ -9,6 +9,10 @@ export interface Strings {
+     movingTime: string;
+     time: string;
+     elevation: string;
++    /** Label under the current speed, e.g. "speed". */
++    speed?: string;
++    /** Label under the top speed so far, e.g. "top speed". */
++    maxSpeed?: string;
+     /** Unit after an elevation, e.g. "512 m a.s.l.". */
+     aboveSeaLevel: string;
+     /** Decimal separator for distances. */
+@@ -32,6 +36,8 @@ export const STRINGS: Record<Locale, Strings> = {
+         movingTime: 'moving time',
+         time: 'time',
+         elevation: 'elevation',
++        speed: 'speed',
++        maxSpeed: 'top speed',
+         aboveSeaLevel: 'm a.s.l.',
+         decimal: '.',
+         terrainCredit: 'terrain: AWS Terrain Tiles',
+@@ -48,6 +54,8 @@ export const STRINGS: Record<Locale, Strings> = {
+         movingTime: 'čas v pohybu',
+         time: 'čas',
+         elevation: 'výška',
++        speed: 'rychlost',
++        maxSpeed: 'max. rychlost',
+         aboveSeaLevel: 'm n. m.',
+         decimal: ',',
+         terrainCredit: 'terén: AWS Terrain Tiles',
+diff --git a/src/hud/hud.ts b/src/hud/hud.ts
+index af9beb9..dd41c36 100644
+--- a/src/hud/hud.ts
++++ b/src/hud/hud.ts
+@@ -37,6 +37,8 @@ export interface HudFrame {
+     profile: ElevationProfile | null;
+     /** True when the player was asked for the built-in elevation profile (`elevationProfile: true`). */
+     showProfile: boolean;
++    /** Speed cell of the built-in panel (`speed` player option): current speed, top speed so far, or none. */
++    showSpeed?: 'current' | 'max' | null;
+     /** Texts of the built-in panel in the player's language. */
+     strings: Strings;
+ }
+@@ -565,6 +567,11 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+         [`${Math.round(f.stats.ascent)} m`, t.ascent],
+     ];
+     // Moving time (stops left out) is what sport apps show; fall back to the recorded time.
++    // Speed needs times in the GPX; "max" grows along the track, so the top speed shows up on the descent.
++    const speed = f.showSpeed === 'max' ? f.stats.maxSpeed : f.showSpeed === 'current' ? f.stats.speed : null;
++    if (speed !== null && speed !== undefined) {
++        cells.push([`${Math.round(speed * 3.6)} km/h`, (f.showSpeed === 'max' ? t.maxSpeed : t.speed) ?? (f.showSpeed === 'max' ? 'top speed' : 'speed')]);
++    }
+     if (f.stats.moving !== null) cells.push([formatDuration(f.stats.moving), t.movingTime]);
+     else if (f.stats.elapsed !== null) cells.push([formatDuration(f.stats.elapsed), t.time]);
+     else if (Number.isFinite(f.stats.elevation)) cells.push([`${Math.round(f.stats.elevation)} ${t.aboveSeaLevel}`, t.elevation]);
+diff --git a/src/maplibre/player.ts b/src/maplibre/player.ts
+index cf2b3cb..a784106 100644
+--- a/src/maplibre/player.ts
++++ b/src/maplibre/player.ts
+@@ -100,6 +100,11 @@ export interface TrailFlyoverOptions {
+      * `hud`, draw it yourself with `drawElevationProfile(ctx, f, rect)`.
+      */
+     elevationProfile?: boolean;
++    /**
++     * Speed in the built-in panel: 'current' (at the trail tip) or 'max' (top speed so far, shows a
++     * descent's top speed). Needs times in the GPX; nothing is shown without them. Default none.
++     */
++    speed?: 'current' | 'max' | null;
+     /** Language of the built-in panel and of status messages: 'en' (default) or 'cs'. */
+     locale?: Locale;
+     /** Your own texts, on top of the locale's (see `Strings`). */
+@@ -294,6 +299,13 @@ export class TrailFlyover {
+         await this.enqueue(() => this.rebuild(gen));
+     }
+ 
++    /** Changes the title and subtitle in the overlay; no re-planning, works while playing too. */
++    setMeta(meta: LoadMeta) {
++        if (this.destroyed) return;
++        this.meta = { title: meta.title ?? this.meta.title, subtitle: meta.subtitle ?? this.meta.subtitle };
++        if (!this.busy) this.refreshHudWhenPaused();
++    }
++
+     /** Changes options (basemap, camera, labels…) and re-renders. Safe to call while load() is still running. */
+     async update(patch: Partial<Omit<TrailFlyoverOptions, 'maplibregl' | 'output' | 'pixelRatio'>>) {
+         this.assertIdle();
+@@ -1154,6 +1166,7 @@ export class TrailFlyover {
+             stop: plan.stopAt(t),
+             profile: plan.profile,
+             showProfile: this.opts.elevationProfile === true,
++            showSpeed: this.opts.speed ?? null,
+             strings: this.strings(),
+         };
+         // The tip goes under the labels: it passes right through the places, and drawn on top it
+diff --git a/test/hud.test.ts b/test/hud.test.ts
+index 3ba8f20..f5334b6 100644
+--- a/test/hud.test.ts
++++ b/test/hud.test.ts
+@@ -61,8 +61,8 @@ test('labels: a loop that returns to its start keeps the start label at the begi
+ function frame(over: Partial<HudFrame> = {}): HudFrame {
+     return {
+         width: 1080, height: 1350, scale: 1, t: 5, duration: 20, progress: 0.4,
+-        stats: { distance: 12345, ascent: 321, elapsed: 4000, moving: 3600, elevation: 512 },
+-        total: { distance: 30000, ascent: 800, elapsed: 9000, moving: 8000, elevation: 400 },
++        stats: { distance: 12345, ascent: 321, elapsed: 4000, moving: 3600, elevation: 512, speed: null, maxSpeed: null },
++        total: { distance: 30000, ascent: 800, elapsed: 9000, moving: 8000, elevation: 400, speed: null, maxSpeed: null },
+         pose: { camera: { lon: 14, lat: 48.99, alt: 3000 }, target: { lon: 14, lat: 49, alt: 500 }, bearing: 0, pitch: 60, range: 3000 },
+         project: (lon, lat) => ({ x: 540 + (lon - 14) * 20000, y: 675 - (lat - 49) * 20000 }),
+         tip: { x: 540, y: 700 }, title: 'Test', subtitle: '1. ledna 2026', attribution: '© Test', accent: '#ff7a1a',
+@@ -360,10 +360,10 @@ test('default HUD: long titles are shortened to fit, stats show moving time, not
+     assert.ok(drawn.includes('12.3 km') && drawn.includes('321 m') && drawn.includes('1 h 00 min') && drawn.includes('moving time'), drawn.join(' | '));
+     // No timestamps → elevation instead of time; no elevation either → two cells only.
+     const b = fakeCtx();
+-    drawDefaultHud(b.ctx, frame({ stats: { distance: 900, ascent: 0, elapsed: null, moving: null, elevation: 512 } }));
++    drawDefaultHud(b.ctx, frame({ stats: { distance: 900, ascent: 0, elapsed: null, moving: null, elevation: 512, speed: null, maxSpeed: null } }));
+     assert.ok(b.texts().includes('900 m') && b.texts().includes('512 m a.s.l.'));
+     const c = fakeCtx();
+-    drawDefaultHud(c.ctx, frame({ title: '', subtitle: '', stats: { distance: 0, ascent: 0, elapsed: null, moving: null, elevation: NaN } }));
++    drawDefaultHud(c.ctx, frame({ title: '', subtitle: '', stats: { distance: 0, ascent: 0, elapsed: null, moving: null, elevation: NaN, speed: null, maxSpeed: null } }));
+     assert.ok(!c.texts().some(t => t.includes('NaN')));
+ });
+ 
+@@ -435,7 +435,9 @@ test('basemaps: every definition is complete and consistent', () => {
+         assert.ok(b.hillshade >= 0 && b.hillshade <= 1);
+         assert.ok(['open', 'personal', 'no'].includes(b.sharing!), `${id}: sharing terms are stated`);
+         assert.notEqual(b.sharing, 'no', `${id}: built-in basemaps may be exported and shared`);
+-        assert.ok(!b.requiresKey, `${id}: built-in basemaps work without an API key`);
++        // The Top-O-Map tiles (onlinetopomap.com) need the site's key; every other built-in works without one.
++        if (id.startsWith('otm')) assert.equal(b.requiresKey, 'topomap', `${id}: Top-O-Map key`);
++        else assert.ok(!b.requiresKey, `${id}: built-in basemaps work without an API key`);
+         // A colour close to the imagery, so a tile still loading looks like haze, not a bright patch.
+         assert.match(b.background ?? '', /^#[0-9a-f]{6}$/, `${id}: background colour for gaps`);
+         const lum = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).reduce((a, c) => a + c, 0) / 3;
+diff --git a/test/speed.test.ts b/test/speed.test.ts
+new file mode 100644
+index 0000000..82481b2
+--- /dev/null
++++ b/test/speed.test.ts
+@@ -0,0 +1,37 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { groundSpeed } from '../src/core/flightPlan.ts';
++
++/** 1 Hz recording: cruise 10 m/s, a descent at 20 m/s, a 60 s pause, then 8 m/s; one 400 m GPS jump. */
++function ride() {
++    const t: number[] = [], d: number[] = [];
++    let D = 0;
++    for (let i = 0; i < 600; i++) {
++        const v = i < 300 ? 10 : i < 420 ? 20 : i < 480 ? 0 : 8;
++        if (i) D += v;
++        t.push(i * 1000);
++        d.push(D + (i === 100 ? 400 : 0));
++    }
++    return groundSpeed(Float64Array.from(d), Float64Array.from(t));
++}
++
++test('speed: cruise, descent and pause come out right', () => {
++    const s = ride();
++    assert.ok(Math.abs(s[50] - 10) < 0.5);
++    assert.ok(Math.abs(s[360] - 20) < 0.5);
++    assert.ok(s[450] < 0.5);
++    assert.ok(Math.abs(s[550] - 8) < 0.5);
++});
++
++test('speed: a GPS jump does not show up as a top speed', () => {
++    const s = ride();
++    assert.ok(Math.abs(s[100] - 10) < 1, `at the jump: ${s[100]}`);
++    assert.ok(Math.max(...s) < 20.5, `top speed is the descent, not the glitch: ${Math.max(...s)}`);
++});
++
++test('speed: gaps in the recording count as pauses', () => {
++    const t = [0, 1000, 2000, 120000, 121000, 122000].map(Number);
++    const d = [0, 5, 10, 2000, 2005, 2010];
++    const s = groundSpeed(Float64Array.from(d), Float64Array.from(t));
++    assert.ok(Math.max(...s) < 6, `a 2 km jump over a two-minute gap is no speed: ${Math.max(...s)}`);
++});
+-- 
+2.43.0
+

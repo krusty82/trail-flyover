@@ -38,6 +38,65 @@ export interface BasemapDef {
 }
 
 export const BASEMAPS: Record<string, BasemapDef> = {
+    // ---- Top-O-Map / OnlineTopoMap tile server (API key: apiKeys.topomap) ----
+    'otm-2x': {
+        id: 'otm-2x',
+        label: 'Topographic map (sharp, @2x)',
+        tiles: ['https://tile.top-o-map.com/{z}/{x}/{y}@2x.png?key={apikey}'],
+        requiresKey: 'topomap',
+        // 512 px images covering a 256 px tile: tileSize stays 256, so the map is sharp on high-density
+        // screens and in exported video, and zoom levels match the standard tiles.
+        tileSize: 256,
+        maxzoom: 17,
+        attribution: 'Kartendaten: © OpenStreetMap Mitwirkende | Höhendaten: Copernicus, Sonny | Stil basiert auf: © OpenTopoMap (CC-BY-SA) | Top-O-Map',
+        sharing: 'open',
+        // Hillshade off: the topographic map already carries relief shading.
+        hillshade: 0,
+        background: '#e4e2d8',
+        coverage: 'worldwide',
+    },
+    'otm': {
+        id: 'otm',
+        label: 'Topographic map (standard 256 px)',
+        tiles: ['https://tile.top-o-map.com/{z}/{x}/{y}.png?key={apikey}'],
+        requiresKey: 'topomap',
+        tileSize: 256,
+        maxzoom: 17,
+        attribution: 'Kartendaten: © OpenStreetMap Mitwirkende | Höhendaten: Copernicus, Sonny | Stil basiert auf: © OpenTopoMap (CC-BY-SA) | Top-O-Map',
+        sharing: 'open',
+        // Hillshade off: the topographic map already carries relief shading.
+        hillshade: 0,
+        background: '#e4e2d8',
+        coverage: 'worldwide',
+    },
+    'otm-tom2x': {
+        id: 'otm-tom2x',
+        label: 'Topographic map (tom2x, bigger fonts)',
+        tiles: ['https://tile.top-o-map.com/tom2x/{z}/{x}/{y}.png?key={apikey}'],
+        requiresKey: 'topomap',
+        tileSize: 256,
+        maxzoom: 18,
+        attribution: 'Kartendaten: © OpenStreetMap Mitwirkende | Höhendaten: Copernicus, Sonny | Stil basiert auf: © OpenTopoMap (CC-BY-SA) | Top-O-Map',
+        sharing: 'open',
+        // Hillshade off: the topographic map already carries relief shading.
+        hillshade: 0,
+        background: '#e4e2d8',
+        coverage: 'worldwide',
+    },
+    'otm-relief': {
+        id: 'otm-relief',
+        label: 'Relief map',
+        tiles: ['https://tile.top-o-map.de/relief/{z}/{x}/{y}.png?key={apikey}'],
+        requiresKey: 'topomap',
+        tileSize: 256,
+        maxzoom: 12,
+        attribution: 'Höhendaten: Copernicus, Sonny | Kartendaten: © OpenStreetMap Mitwirkende | Top-O-Map',
+        sharing: 'open',
+        // Hillshade off: the topographic map already carries relief shading.
+        hillshade: 0,
+        background: '#d9d6cc',
+        coverage: 'worldwide (tiles up to zoom 12)',
+    },
     'esri-satellite': {
         id: 'esri-satellite',
         label: 'Satellite (Esri)',

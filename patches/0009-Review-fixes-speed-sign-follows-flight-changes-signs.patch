@@ -1,0 +1,131 @@
+From e4a2fb8d9b904501fd3aaae350bc2baf52671d96 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 19:58:56 +0100
+Subject: [PATCH 9/9] Review fixes: speed sign follows flight changes; signs
+ arriving during an export are applied after it; no second sign for a pass or
+ sight at an own waypoint; top speed at the last point
+
+---
+ demo/main.ts           | 42 +++++++++++++++++++++++++++++++++++-------
+ src/core/flightPlan.ts |  4 +++-
+ 2 files changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/demo/main.ts b/demo/main.ts
+index 54a45c4..28b2fc3 100644
+--- a/demo/main.ts
++++ b/demo/main.ts
+@@ -83,10 +83,25 @@ function setPressed(groupId: string, value: string) {
+ }
+ 
+ /** During export/prefetch every control is locked (the player rejects changes then); only Cancel works. */
++let exporting = false;
++/** Labels that arrived during an export: the player takes no changes then, they follow right after. */
++let labelsPending = false;
++
+ function setBusy(b: boolean) {
++    exporting = b;
+     for (const el of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('aside select, aside input, aside button, .bar button, .bar input')) {
+         el.disabled = el.id === 'cancel' ? !b : b;
+     }
++    if (!b && labelsPending) {
++        labelsPending = false;
++        void applyLabels();
++    }
++}
++
++/** Shows the current signs; during an export they wait until it is done (a running export takes no changes). */
++async function applyLabels() {
++    if (exporting) { labelsPending = true; return; }
++    await apply({ labels: composeLabels() });
+ }
+ 
+ /** Applies an option change; problems (missing API key, export running) go to the status line. */
+@@ -94,6 +109,8 @@ async function apply(patch: Parameters<TrailFlyover['update']>[0]) {
+     try {
+         await fly?.update(patch);
+         renderMeta();
++        // A new flight has a new pace: the speed sign's lead (seconds before the spot) moves with it.
++        if (fly && 'flight' in patch) await refreshSpeedSign(fly);
+     } catch (err) {
+         status(`Error: ${(err as Error).message}`);
+     }
+@@ -226,10 +243,13 @@ const SPEED_SIGN_MIN = 20;
+ 
+ /** Everything shown as a sign, by the switches of the page. */
+ function composeLabels(): FlyoverLabel[] {
++    const own = state.waypointsOn ? state.waypoints : [];
++    // A pass or sight the user already has as a waypoint is shown once, with the user's name.
++    const ownSpot = (l: FlyoverLabel) => own.some(w => Math.hypot((w.lon - l.lon) * 111320 * Math.cos((l.lat * Math.PI) / 180), (w.lat - l.lat) * 111320) < 150);
+     return [
+-        ...(state.waypointsOn ? state.waypoints : []),
++        ...own,
+         ...(state.labelsOn ? state.places : []),
+-        ...state.pois.filter(l => (l.kind === 'pass' ? state.passesOn : state.sightsOn)),
++        ...state.pois.filter(l => (l.kind === 'pass' ? state.passesOn : state.sightsOn) && !ownSpot(l)),
+         ...(state.speedSign && state.topSpeedLabel ? [state.topSpeedLabel] : []),
+     ];
+ }
+@@ -334,9 +354,7 @@ async function createPlayer() {
+     await player.load(state.points, videoMeta());
+     if (player !== fly) return; // replaced by a newer player while loading (aspect switched, new GPX)
+     renderMeta();
+-    const hadSign = state.topSpeedLabel;
+-    updateSpeedSign(player);
+-    if (state.speedSign && (hadSign?.name !== state.topSpeedLabel?.name)) await player.update({ labels: composeLabels() });
++    await refreshSpeedSign(player);
+     const hint = opt('speedHint');
+     if (hint) hint.textContent = player.flightPlan?.statsAt(0).speed == null ? 'This track has no times, so no speed can be shown.' : '';
+     status('Ready. Tip: “Preload tiles” before playing = no holes in the map.', 0);
+@@ -375,7 +393,7 @@ async function loadLabels() {
+         const places: FlyoverLabel[] = local?.ok ? await local.json() : await fetchPlaceLabels(state.points);
+         if (run !== labelRun) return;
+         state.places = places;
+-        await apply({ labels: composeLabels() });
++        await applyLabels();
+         status(`Place names: ${fly?.labelCount ?? 0} on the route (of ${composeLabels().length} around it)`);
+     } catch (err) {
+         if (run === labelRun) status(`Place names could not be loaded (${(err as Error).message}).`);
+@@ -405,7 +423,17 @@ async function loadPois() {
+     }
+     if (run !== poiRun) return;
+     state.pois = pois;
+-    await apply({ labels: composeLabels() });
++    await applyLabels();
++}
++
++/** Recomputes the speed sign for the player's current plan and shows it if it changed. */
++async function refreshSpeedSign(player: TrailFlyover) {
++    const before = state.topSpeedLabel;
++    updateSpeedSign(player);
++    const after = state.topSpeedLabel;
++    if (state.speedSign && (before?.name !== after?.name || before?.along !== after?.along) && player === fly) {
++        await player.update({ labels: composeLabels() });
++    }
+ }
+ 
+ /** The sign at the fastest spot, from the plan (it filters GPS glitches). */
+diff --git a/src/core/flightPlan.ts b/src/core/flightPlan.ts
+index bd965f3..22977d6 100644
+--- a/src/core/flightPlan.ts
++++ b/src/core/flightPlan.ts
+@@ -372,6 +372,8 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+             if (top && reached && (i === 0 || rawAt[i - 1] < topRaw)) top.s = i * step;
+             speedMax[i] = Math.max(i ? speedMax[i - 1] : 0, speedAt[i], reached);
+         }
++        // Top speed at the very last point (rounding kept the resampled track just short of it).
++        if (top && !(rawAt[n - 1] >= topRaw)) { top.s = (n - 1) * step; speedMax[n - 1] = Math.max(speedMax[n - 1], top.speed); }
+     }
+ 
+     // --- Timing & camera parameters -----------------------------------------
+@@ -836,7 +838,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+     // Terrain clearance: lift the camera where it, or its line of sight, would hit a hill. Two lines
+     // count: to the point the camera looks at, and to the trail tip itself — a ridge just before the
+     // tip hides the trail even when the view of the target is free. Close to the end of a line the
+-    // needed lift grows as 1 / (1 − f), so the checks stop at 80 % and the lift is capped.
++    // needed lift grows as 1 / (1 − f): the checks stop at 80 % of the line (91 % towards the tip).
+     if (terrain) {
+         const lift = new Float64Array(S);
+         const F = [0, 0.15, 0.3, 0.45, 0.6, 0.7, 0.8];
+-- 
+2.43.0
+

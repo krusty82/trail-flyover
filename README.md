@@ -442,7 +442,7 @@ No built-in basemap needs an API key. A keyed basemap of your own can be added t
 attribution, colour adjustments). The HUD draws the attribution into the video too. `background`
 is the colour shown where a tile has not arrived yet (fast preview flights); pick one close to the
 imagery (dark for satellite), so a gap looks like haze, not a bright patch. Terrain always
-comes from AWS Terrain Tiles (Terrarium, free).
+comes from Mapterhorn (Terrarium, free; 512 px tiles).
 
 ### Licences and sharing the video (as of November 2026)
 
@@ -641,7 +641,7 @@ The code is under the MIT licence (see `LICENSE`).
 
 - Dependencies: MapLibre GL JS (BSD-3-Clause), mediabunny (MPL-2.0).
 - Map tiles are not part of the project and are subject to their providers' terms (see "Licences
-  and sharing the video"). Elevation model: AWS Terrain Tiles.
+  and sharing the video"). Elevation model: Mapterhorn.
 - Place names in `test/fixtures/*.places.json`: © OpenStreetMap contributors (ODbL), see
   [test/fixtures/README.md](test/fixtures/README.md).
 - The GPX file in `test/fixtures` is the author's own recording, included as test data. For

@@ -93,8 +93,24 @@ export interface FlightOptions {
     outro?: number;
     /** Degrees the camera orbits during the outro. */
     outroOrbit?: number;
+    /** Seconds the whole route stays on screen after the outro, before the video ends. Default 0. */
+    endHold?: number;
+    /**
+     * Turns the following camera around the trail tip (degrees): 0 = from behind, 90 = from the
+     * right of the direction of travel, -90 = from the left. For a view past a hill. Default 0.
+     */
+    headingOffset?: number;
     /** Keep north up (no rotation) — typical for 2D maps. */
     northUp?: boolean;
+    /**
+     * Preferred viewing direction in degrees (0 = looking north, i.e. camera in the south; 90 = looking
+     * east, camera in the west; 180 = looking south, camera in the north; 270 = looking west, camera in
+     * the east). The camera still follows the track, but its heading may deviate from this by at most
+     * `maxTurn`. Combines with `headingOffset`. Ignored with `northUp`.
+     */
+    preferHeading?: number;
+    /** With `preferHeading`: maximum deviation from the preferred direction in degrees (default 60). */
+    maxTurn?: number;
     /** Internal sample rate of the precomputed camera path. */
     sampleRate?: number;
     /**
@@ -203,14 +219,32 @@ export interface TrackStats {
     moving: number | null;
     /** Elevation at the tip (metres, real — not exaggerated), NaN if unknown. */
     elevation: number;
+    /** Ground speed at the tip in m/s (GPS glitches filtered, averaged over about 10 s), or null without times. */
+    speed: number | null;
+    /** Highest `speed` so far along the track (m/s), or null without times. */
+    maxSpeed: number | null;
+}
+
+/** Where the track is fastest (filtered as `TrackStats.speed`), e.g. for a sign at that spot. */
+export interface TopSpeed {
+    /** m/s */
+    speed: number;
+    lon: number;
+    lat: number;
+    /** Distance along the track (m), as `distanceAt` and `FlyoverLabel.along`. */
+    s: number;
 }
 
 export interface FlightPlan {
     duration: number;
     /** Geodesic track length in metres (sum over the original points, GPS glitches removed). */
     length: number;
+    /** Fastest spot of the track, or null without times. */
+    topSpeed: TopSpeed | null;
     meta: {
         camera: 'follow' | 'static';
+        /** Seconds the whole route stays on screen at the end (`endHold`). */
+        endHold: number;
         /** Seconds the trail is moving: `duration` minus intro, outro and stops. */
         moving: number;
         preset: PresetId;
@@ -284,10 +318,15 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     // Per-point channels carried through the resampling: exact recorded distance and moving time.
     const rawDist = new Float64Array(pts.length);
     for (let i = 1; i < pts.length; i++) rawDist[i] = rawDist[i - 1] + haversine(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
-    const rawTime = Number.isFinite(ts[0]) && Number.isFinite(ts[pts.length - 1]) ? fillGaps(ts) : null;
+    // Times count when at least two points have one and they span more than 10 s; points without a
+    // time (often the first or last one) are filled in. All points stamped alike are no recording.
+    let tFirst = NaN, tLast = NaN, timed = 0;
+    for (let i = 0; i < ts.length; i++) if (Number.isFinite(ts[i])) { if (!timed++) tFirst = ts[i]; tLast = ts[i]; }
+    const rawTime = timed >= 2 && Math.abs(tLast - tFirst) > 10000 ? fillGaps(ts) : null;
     const rawMoving = rawTime ? movingTime(pts, rawTime) : null;
+    const rawSpeed = rawTime ? groundSpeed(rawDist, rawTime) : null;
 
-    const rs = resampleUniform(xs, ys, es, ts, clamp(rawLen / 4000, 4, 30), rawMoving ? [rawDist, rawMoving] : [rawDist]);
+    const rs = resampleUniform(xs, ys, es, ts, clamp(rawLen / 4000, 4, 30), rawMoving && rawSpeed ? [rawDist, rawMoving, rawSpeed] : [rawDist]);
     const n = rs.x.length;
     const step = rs.step;
     const L = rs.length;
@@ -322,6 +361,29 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         ascent[i] = ascent[i - 1] + Math.max(0, ascentSrc[i] - ascentSrc[i - 1]);
     }
     const timeFilled = rawTime ? fillGaps(rs.time) : null;
+    const speedAt = rawSpeed ? rs.extra[2] : null;
+    // The top speed from the recorded points (resampling would shave off the peak); the running
+    // maximum reaches exactly this value where the track passes that point, so panel and sign agree.
+    let top: TopSpeed | null = null;
+    /** Recorded distance of the top speed; `top.s` is converted to the plan's distance below. */
+    let topRaw = NaN;
+    if (rawSpeed) {
+        let k = 0;
+        for (let i = 1; i < rawSpeed.length; i++) if (rawSpeed[i] > rawSpeed[k]) k = i;
+        if (rawSpeed[k] > 0) top = { speed: rawSpeed[k], lon: pts[k].lon, lat: pts[k].lat, s: rawDist[k] };
+        topRaw = top ? rawDist[k] : NaN;
+    }
+    const speedMax = speedAt ? new Float64Array(n) : null;
+    if (speedAt && speedMax) {
+        const rawAt = rs.extra[0];
+        for (let i = 0; i < n; i++) {
+            const reached = top && rawAt[i] >= topRaw ? top.speed : 0;
+            if (top && reached && (i === 0 || rawAt[i - 1] < topRaw)) top.s = i * step;
+            speedMax[i] = Math.max(i ? speedMax[i - 1] : 0, speedAt[i], reached);
+        }
+        // Top speed at the very last point (rounding kept the resampled track just short of it).
+        if (top && !(rawAt[n - 1] >= topRaw)) { top.s = (n - 1) * step; speedMax[n - 1] = Math.max(speedMax[n - 1], top.speed); }
+    }
 
     // --- Timing & camera parameters -----------------------------------------
     const lengthKm = geoCum[n - 1] / 1000;
@@ -450,8 +512,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         ? tipLead(opts.tipPosition, opts.margins, pitch, range, fov)
         : headingLead;
 
-    /** Total video length: the flight plus the time spent standing at stops. */
-    const duration = flightDuration + holdTotal;
+    /** Seconds the whole route stays after the outro. */
+    const endHold = Math.max(0, Number.isFinite(opts.endHold) ? (opts.endHold as number) : 0);
+    /** Total video length: the flight, the time spent standing at stops, and the final hold. */
+    const duration = flightDuration + holdTotal + endHold;
     /** The follow phase on the clock: moving legs and stops, in order. */
     const followSpan = follow + holdTotal;
     interface Segment { t0: number; T: number; s0: number; len: number; v: number; r: number; hold: number }
@@ -546,6 +610,15 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         if (Math.hypot(dx, dy) > 1e-6) lastH = Math.atan2(dx, dy) / DEG;
         rawHeading[i] = lastH;
     }
+    // Preferred viewing direction: follow the track, but softly limit the deviation (tanh: ≈ identity
+    // for small deviations, saturating at ±maxTurn; no hard kink).
+    if (opts.preferHeading !== undefined && Number.isFinite(opts.preferHeading) && !northUp) {
+        const pref = opts.preferHeading;
+        const maxDev = Math.max(1, Number.isFinite(opts.maxTurn) ? (opts.maxTurn as number) : 60);
+        for (let i = 0; i < N; i++) {
+            rawHeading[i] = pref + maxDev * Math.tanh(angleDiff(pref, rawHeading[i]) / maxDev);
+        }
+    }
     const heading = gaussianSmooth(unwrapDegrees(rawHeading), (0.3 * range) / step);
 
     const idx = (s: number) => pad + s / step;
@@ -558,9 +631,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     const northShift = northUp && lead !== headingLead ? lead : 0;
     // Unequal side margins: aim beside the tip so it appears in the middle of the free band.
     const sideShift = -freeCentreX * range * Math.tan(fov / 2) * aspect;
+    const headingOffset = clamp(Number.isFinite(opts.headingOffset) ? (opts.headingOffset as number) : 0, -180, 180);
     const followPose = (s: number): PoseParams => {
         const fi = idx(s + alongLead);
-        const hh = northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5));
+        const hh = northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5)) + headingOffset;
         return {
             x: sampleAt(tx, fi) + sideShift * Math.cos(hh * DEG),
             y: sampleAt(ty, fi) + northShift - sideShift * Math.sin(hh * DEG),
@@ -710,7 +784,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
             pose = followPose(s);
             sAt[j] = s;
         } else {
-            pose = outroFlight(smootherstep((t - intro - followSpan) / outro));
+            pose = outroFlight(smootherstep(Math.min(1, (t - intro - followSpan) / outro)));
             sAt[j] = L;
         }
         px[j] = pose.x; py[j] = pose.y; pz[j] = pose.z;
@@ -779,19 +853,33 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         cz[j] = pz[j] + pr[j] * Math.cos(p);
     }
 
-    // Terrain clearance: lift the camera where it (or its line of sight) would hit a hill.
+    // Terrain clearance: lift the camera where it, or its line of sight, would hit a hill. Two lines
+    // count: to the point the camera looks at, and to the trail tip itself — a ridge just before the
+    // tip hides the trail even when the view of the target is free. Close to the end of a line the
+    // needed lift grows as 1 / (1 − f): the checks stop at 80 % of the line (91 % towards the tip).
     if (terrain) {
         const lift = new Float64Array(S);
+        const F = [0, 0.15, 0.3, 0.45, 0.6, 0.7, 0.8];
+        const F_TIP = [...F, 0.86, 0.91];
         for (let j = 0; j < S; j++) {
             const clearance = Math.max(80, 0.06 * pr[j]);
+            const fi = clamp(sAt[j] / step, 0, n - 1);
+            const ends: Array<[number, number, number]> = [
+                [px[j], py[j], pz[j]],
+                [sampleAt(rs.x, fi), sampleAt(rs.y, fi), sampleAt(groundTrack, fi) * exag],
+            ];
             let need = 0;
-            for (const f of [0, 0.2, 0.4, 0.6]) {
-                const x = lerp(cx[j], px[j], f), y = lerp(cy[j], py[j], f);
-                const [lon, lat] = proj.toLonLat(x, y);
-                const g = terrain(lon, lat);
-                if (!Number.isFinite(g)) continue;
-                const lineZ = lerp(cz[j], pz[j], f);
-                need = Math.max(need, (g * exag + clearance * (1 - f) - lineZ) / (1 - f));
+            for (let e = 0; e < ends.length; e++) {
+                const [ex, ey, ez] = ends[e];
+                // Towards the tip also close to it: a wall right beside the trail hides it there.
+                for (const f of e === 1 ? F_TIP : F) {
+                    const x = lerp(cx[j], ex, f), y = lerp(cy[j], ey, f);
+                    const [lon, lat] = proj.toLonLat(x, y);
+                    const g = terrain(lon, lat);
+                    if (!Number.isFinite(g)) continue;
+                    const lineZ = lerp(cz[j], ez, f);
+                    need = Math.max(need, (g * exag + clearance * (1 - f) - lineZ) / (1 - f));
+                }
             }
             lift[j] = need;
         }
@@ -851,9 +939,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     return {
         duration,
         length: rawDist[pts.length - 1],
+        topSpeed: top,
         meta: {
             camera: isStatic ? 'static' : 'follow', moving: follow, preset: presetId, pitch,
-            range: staticPose ? staticPose.range : range, followSpeed: v, intro, outro, step, exaggeration: exag,
+            range: staticPose ? staticPose.range : range, followSpeed: v, intro, outro, endHold, step, exaggeration: exag,
         },
         track: { lon: trackLon, lat: trackLat, ele: displayEle, s: trackS },
         poseAt(t) {
@@ -893,6 +982,9 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
                 elapsed: timeFilled ? (sampleAt(timeFilled, i) - timeFilled[0]) / 1000 : null,
                 moving: movingCum ? sampleAt(movingCum, i) : null,
                 elevation: sampleAt(displayEle, i),
+                speed: speedAt ? sampleAt(speedAt, i) : null,
+                // The running maximum steps at whole samples: interpolating it would start to rise before the peak.
+                maxSpeed: speedMax ? speedMax[Math.min(n - 1, Math.max(0, Math.floor(i)))] : null,
             };
         },
     };
@@ -933,6 +1025,52 @@ function indexOfValue(arr: ArrayLike<number>, value: number): number {
  * Cumulative moving time (s) per point. A segment counts as moving when the net displacement
  * over a ~8-point window is faster than 0.4 m/s — net, so GPS jitter during a stop cancels out.
  */
+/**
+ * Ground speed (m/s) at every recorded point, robust against GPS glitches.
+ * 1. Speeds of the single segments; a segment far off the median of its neighbours (Hampel filter,
+ *    about ±10 segments) is a glitch and gets the median instead. Gaps over 30 s are pauses, not motion.
+ * 2. Distance over time in a window of about 10 s around each point.
+ */
+export function groundSpeed(dist: Float64Array, time: Float64Array, window = 10): Float64Array {
+    const n = dist.length;
+    const out = new Float64Array(n);
+    if (n < 2) return out;
+    const dt = new Float64Array(n), v = new Float64Array(n);
+    for (let i = 1; i < n; i++) {
+        dt[i] = Math.max(0, (time[i] - time[i - 1]) / 1000);
+        v[i] = dt[i] > 0 && dt[i] <= 30 ? (dist[i] - dist[i - 1]) / dt[i] : NaN;
+    }
+    const clean = new Float64Array(n);
+    const K = 10;
+    for (let i = 1; i < n; i++) {
+        const near: number[] = [];
+        for (let j = Math.max(1, i - K); j <= Math.min(n - 1, i + K); j++) if (Number.isFinite(v[j])) near.push(v[j]);
+        if (!Number.isFinite(v[i]) || !near.length) { clean[i] = NaN; continue; }
+        near.sort((a, b) => a - b);
+        const med = near[near.length >> 1];
+        const dev = near.map(x => Math.abs(x - med)).sort((a, b) => a - b);
+        const mad = Math.max(0.5, 1.4826 * dev[dev.length >> 1]);
+        // Also cap what no bike or skier reaches (150 km/h): a lone glitch in a short track has few neighbours.
+        clean[i] = Math.abs(v[i] - med) > 4 * mad || v[i] > 41.7 ? Math.min(med, 41.7) : v[i];
+    }
+    // Windowed average from prefix sums over the segments that count (no pauses, no gaps).
+    const cd = new Float64Array(n), ct = new Float64Array(n);
+    for (let i = 1; i < n; i++) {
+        const ok = Number.isFinite(clean[i]);
+        cd[i] = cd[i - 1] + (ok ? clean[i] * dt[i] : 0);
+        ct[i] = ct[i - 1] + (ok ? dt[i] : 0);
+    }
+    let a = 0, b = 0;
+    for (let i = 0; i < n; i++) {
+        while (a < i && (time[i] - time[a + 1]) / 1000 >= window / 2) a++;
+        if (b < i) b = i;
+        while (b < n - 1 && (time[b + 1] - time[i]) / 1000 <= window / 2) b++;
+        const T = ct[b] - ct[a];
+        out[i] = T >= 1 ? (cd[b] - cd[a]) / T : 0;
+    }
+    return out;
+}
+
 function movingTime(pts: TrackPoint[], time: Float64Array): Float64Array {
     const n = pts.length;
     const out = new Float64Array(n);

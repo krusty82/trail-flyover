@@ -1,0 +1,297 @@
+From 6d8936fbc6855b0788244b341d278b987f428eb6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 19:00:56 +0100
+Subject: [PATCH 6/9] =?UTF-8?q?Live=20state=20of=2020.12.:=20Mapterhorn=20?=
+ =?UTF-8?q?terrain=20(512=20px,=20size=20read=20from=20tiles),=20tom2x,=20?=
+ =?UTF-8?q?HUD=20shade;=20terrain=20credit=20=C2=A9=20Mapterhorn;=20snow?=
+ =?UTF-8?q?=20reads=20DEM=20size=20and=20falls=20back=20to=20parent=20tile?=
+ =?UTF-8?q?s=20outside=20high-res=20coverage?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ README.md                |  4 ++--
+ demo/main.ts             |  2 +-
+ src/core/i18n.ts         |  4 ++--
+ src/core/terrarium.ts    | 21 ++++++++++++++++-----
+ src/effects/snow.ts      | 32 +++++++++++++++++++++-----------
+ src/hud/hud.ts           |  4 ++--
+ src/maplibre/basemaps.ts |  4 ++--
+ src/maplibre/player.ts   |  5 ++++-
+ test/hud.test.ts         |  2 +-
+ 9 files changed, 51 insertions(+), 27 deletions(-)
+
+diff --git a/README.md b/README.md
+index c77e3e4..51d8462 100644
+--- a/README.md
++++ b/README.md
+@@ -442,7 +442,7 @@ No built-in basemap needs an API key. A keyed basemap of your own can be added t
+ attribution, colour adjustments). The HUD draws the attribution into the video too. `background`
+ is the colour shown where a tile has not arrived yet (fast preview flights); pick one close to the
+ imagery (dark for satellite), so a gap looks like haze, not a bright patch. Terrain always
+-comes from AWS Terrain Tiles (Terrarium, free).
++comes from Mapterhorn (Terrarium, free; 512 px tiles).
+ 
+ ### Licences and sharing the video (as of November 2026)
+ 
+@@ -641,7 +641,7 @@ The code is under the MIT licence (see `LICENSE`).
+ 
+ - Dependencies: MapLibre GL JS (BSD-3-Clause), mediabunny (MPL-2.0).
+ - Map tiles are not part of the project and are subject to their providers' terms (see "Licences
+-  and sharing the video"). Elevation model: AWS Terrain Tiles.
++  and sharing the video"). Elevation model: Mapterhorn.
+ - Place names in `test/fixtures/*.places.json`: © OpenStreetMap contributors (ODbL), see
+   [test/fixtures/README.md](test/fixtures/README.md).
+ - The GPX file in `test/fixtures` is the author's own recording, included as test data. For
+diff --git a/demo/main.ts b/demo/main.ts
+index 0f509b1..4ce04a6 100644
+--- a/demo/main.ts
++++ b/demo/main.ts
+@@ -151,7 +151,7 @@ function demoHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+ 
+ // ---------------------------------------------------------------- branding and title
+ 
+-const BRAND = ['onlinetopomap.com', 'powered by top-o-map.com'];
++const BRAND = ['OnlineTopoMap.com', 'powered by Top-O-Map.com'];
+ /** The font the built-in panel uses for the subtitle, to measure it the same way. */
+ const FONT_HUD = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+ /** Same origin on purpose: an image from another server would block the video export (tainted canvas). */
+diff --git a/src/core/i18n.ts b/src/core/i18n.ts
+index ffdbd58..df4a459 100644
+--- a/src/core/i18n.ts
++++ b/src/core/i18n.ts
+@@ -40,7 +40,7 @@ export const STRINGS: Record<Locale, Strings> = {
+         maxSpeed: 'top speed',
+         aboveSeaLevel: 'm a.s.l.',
+         decimal: '.',
+-        terrainCredit: 'terrain: AWS Terrain Tiles',
++        terrainCredit: 'terrain: © Mapterhorn',
+         statusPlanning: 'Planning the camera path…',
+         statusElevation: 'Loading the elevation model…',
+         statusTiles: 'Loading map tiles…',
+@@ -58,7 +58,7 @@ export const STRINGS: Record<Locale, Strings> = {
+         maxSpeed: 'max. rychlost',
+         aboveSeaLevel: 'm n. m.',
+         decimal: ',',
+-        terrainCredit: 'terén: AWS Terrain Tiles',
++        terrainCredit: 'terén: © Mapterhorn',
+         statusPlanning: 'Počítám dráhu kamery…',
+         statusElevation: 'Načítám výškový model…',
+         statusTiles: 'Načítám mapové dlaždice…',
+diff --git a/src/core/terrarium.ts b/src/core/terrarium.ts
+index 1f04f76..d74d9c5 100644
+--- a/src/core/terrarium.ts
++++ b/src/core/terrarium.ts
+@@ -1,5 +1,6 @@
+ /**
+- * Synchronous DEM sampler backed by Terrarium-encoded PNG tiles (AWS Open Data, free, no key).
++ * Synchronous DEM sampler backed by Terrarium-encoded tiles (Mapterhorn by default: free, no key,
++ * 512 px WebP, worldwide to z12 and finer where high-resolution data exist).
+  *
+  * The flight plan needs ground heights for the camera *before* rendering and
+  * independent of what the map has loaded, otherwise the camera height would
+@@ -7,7 +8,7 @@
+  */
+ import type { ElevationSampler } from './flightPlan.ts';
+ 
+-export const TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
++export const TERRARIUM_URL = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
+ 
+ export interface BBox {
+     west: number;
+@@ -27,7 +28,8 @@ export interface TerrariumOptions {
+     tileTimeoutMs?: number;
+ }
+ 
+-const TILE = 256;
++/** Tile size when no tile could be read; otherwise taken from the tiles themselves (256 or 512 px). */
++const DEFAULT_TILE = 256;
+ 
+ /** Continuous tile X (not wrapped): longitudes past ±180° map past the edge of the world grid. */
+ const lonToX = (lon: number, z: number) => ((lon + 180) / 360) * 2 ** z;
+@@ -60,8 +62,10 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions =
+     const jobs: Array<[number, number]> = [];
+     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push([x, y]);
+ 
+-    const canvas = new OffscreenCanvas(TILE, TILE);
+-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
++    // Terrarium tiles come as 256 px (AWS) or 512 px (Mapterhorn): the size is read from the first tile.
++    let TILE = 0;
++    let canvas: OffscreenCanvas | null = null;
++    let ctx: OffscreenCanvasRenderingContext2D | null = null;
+ 
+     const fetchTile = async ([x, y]: [number, number]) => {
+         // Tracks across the antimeridian have x outside the grid → wrap for the request only.
+@@ -73,6 +77,12 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions =
+         });
+         if (!res.ok) return; // missing tile → NaN there, the plan falls back to GPS heights
+         const bmp = await createImageBitmap(await res.blob());
++        if (!TILE) TILE = bmp.width;
++        if (bmp.width !== TILE || bmp.height !== TILE) { bmp.close(); return; } // mixed sizes: skip, not misread
++        if (!canvas || !ctx) {
++            canvas = new OffscreenCanvas(TILE, TILE);
++            ctx = canvas.getContext('2d', { willReadFrequently: true })!;
++        }
+         ctx.clearRect(0, 0, TILE, TILE);
+         ctx.drawImage(bmp, 0, 0);
+         bmp.close();
+@@ -92,6 +102,7 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions =
+         }),
+     );
+ 
++    if (!TILE) TILE = DEFAULT_TILE;
+     const heightAt = (gx: number, gy: number): number => {
+         const tx = Math.floor(gx / TILE), ty = Math.floor(gy / TILE);
+         const t = tiles.get(`${tx}/${ty}`);
+diff --git a/src/effects/snow.ts b/src/effects/snow.ts
+index 204f49a..2c21665 100644
+--- a/src/effects/snow.ts
++++ b/src/effects/snow.ts
+@@ -96,7 +96,9 @@ interface SnowParams {
+     a: number; // amount
+ }
+ 
+-const demCache = new Map<string, Promise<Float32Array | null>>();
++interface DemTile { h: Float32Array; size: number }
++
++const demCache = new Map<string, Promise<DemTile | null>>();
+ const DEM_CACHE_MAX = 300;
+ const DEM_TIMEOUT_MS = 15000;
+ 
+@@ -108,7 +110,7 @@ async function fetchBitmap(url: string, signal: AbortSignal): Promise<ImageBitma
+     return createImageBitmap(await res.blob());
+ }
+ 
+-function demTile(template: string, z: number, x: number, y: number): Promise<Float32Array | null> {
++function demTile(template: string, z: number, x: number, y: number): Promise<DemTile | null> {
+     const key = `${template}|${z}/${x}/${y}`;
+     let p = demCache.get(key);
+     if (!p) {
+@@ -123,7 +125,7 @@ function demTile(template: string, z: number, x: number, y: number): Promise<Flo
+                 const px = ctx.getImageData(0, 0, c.width, c.height).data;
+                 const h = new Float32Array(c.width * c.height);
+                 for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+-                return h;
++                return { h, size: c.width };
+             } catch {
+                 return null;
+             }
+@@ -148,13 +150,20 @@ export function registerSnowProtocol(ml: typeof MapLibre) {
+         const url = p.t.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
+ 
+         const DEM_MAX_Z = 14;
+-        const dz = Math.max(0, z - DEM_MAX_Z);
+-        const demZ = z - dz;
+-        const scale = 2 ** dz;
+-        const ax = x >> dz, ay = y >> dz;
+-        const [bmp, dem] = await Promise.all([
++        /** Worldwide coverage of the default terrain (Mapterhorn); finer levels exist only in some regions. */
++        const DEM_SAFE_Z = 12;
++        // The finest DEM tile that exists: where a level is missing (outside high-resolution coverage),
++        // step up to the parent instead of going without heights (which would mean snow everywhere).
++        const loadDem = async () => {
++            for (let dz = Math.max(0, z - DEM_MAX_Z); z - dz >= 0; dz++) {
++                const t = await demTile(p.d, z - dz, x >> dz, y >> dz);
++                if (t || z - dz <= DEM_SAFE_Z) return t ? { t, dz } : null;
++            }
++            return null;
++        };
++        const [bmp, demHit] = await Promise.all([
+             fetchBitmap(url, abort.signal),
+-            p.s !== null ? demTile(p.d, demZ, ax, ay) : Promise.resolve(null),
++            p.s !== null ? loadDem() : Promise.resolve(null),
+         ]);
+ 
+         const W = bmp.width, H = bmp.height;
+@@ -164,8 +173,9 @@ export function registerSnowProtocol(ml: typeof MapLibre) {
+         bmp.close();
+         const img = ctx.getImageData(0, 0, W, H);
+         let heightAt: ((i: number) => number) | null = null;
+-        if (dem) {
+-            const DW = 256;
++        if (demHit) {
++            const { t: { h: dem, size: DW }, dz } = demHit;
++            const scale = 2 ** dz, ax = x >> dz, ay = y >> dz;
+             const offX = ((x - ax * scale) / scale) * DW, offY = ((y - ay * scale) / scale) * DW;
+             const k = DW / scale / W;
+             heightAt = (i: number) => {
+diff --git a/src/hud/hud.ts b/src/hud/hud.ts
+index dd41c36..f0b5ffe 100644
+--- a/src/hud/hud.ts
++++ b/src/hud/hud.ts
+@@ -537,7 +537,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+ 
+     // Soft vignettes for legibility
+     let g = ctx.createLinearGradient(0, 0, 0, H * 0.2);
+-    g.addColorStop(0, 'rgba(0,0,0,0.45)');
++    g.addColorStop(0, 'rgba(0,0,0,0.4)');
+     g.addColorStop(1, 'rgba(0,0,0,0)');
+     ctx.fillStyle = g;
+     ctx.fillRect(0, 0, W, H * 0.2);
+@@ -546,7 +546,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+     const shade = profileOn ? 0.68 : 0.78;
+     g = ctx.createLinearGradient(0, H * shade, 0, H);
+     g.addColorStop(0, 'rgba(0,0,0,0)');
+-    g.addColorStop(1, 'rgba(0,0,0,0.55)');
++    g.addColorStop(1, 'rgba(0,0,0,0.35)');
+     ctx.fillStyle = g;
+     ctx.fillRect(0, H * shade, W, H * (1 - shade));
+ 
+diff --git a/src/maplibre/basemaps.ts b/src/maplibre/basemaps.ts
+index c9b48f5..a4d7d8e 100644
+--- a/src/maplibre/basemaps.ts
++++ b/src/maplibre/basemaps.ts
+@@ -71,11 +71,11 @@ export const BASEMAPS: Record<string, BasemapDef> = {
+     },
+     'otm-tom2x': {
+         id: 'otm-tom2x',
+-        label: 'Topographic map (tom2x, 512 px stitched)',
++        label: 'Topographic map (tom2x, bigger fonts)',
+         tiles: ['https://tile.top-o-map.com/tom2x/{z}/{x}/{y}.png?key={apikey}'],
+         requiresKey: 'topomap',
+         tileSize: 256,
+-        maxzoom: 17,
++        maxzoom: 18,
+         attribution: 'Kartendaten: © OpenStreetMap Mitwirkende | Höhendaten: Copernicus, Sonny | Stil basiert auf: © OpenTopoMap (CC-BY-SA) | Top-O-Map',
+         sharing: 'open',
+         // Hillshade off: the topographic map already carries relief shading.
+diff --git a/src/maplibre/player.ts b/src/maplibre/player.ts
+index a784106..76f5893 100644
+--- a/src/maplibre/player.ts
++++ b/src/maplibre/player.ts
+@@ -112,6 +112,8 @@ export interface TrailFlyoverOptions {
+     /** Overlay panel (title, stats). false = none, function = your own. Default built-in. */
+     hud?: false | HudRenderer;
+     terrainUrl?: string;
++    /** Pixel size of the terrain tiles: 512 for the default (Mapterhorn), 256 for a custom terrainUrl unless given. */
++    terrainTileSize?: 256 | 512;
+     /**
+      * Pixel ratio for on-screen preview. Default: just enough for the size the stage is
+      * displayed at (it is usually scaled down), so the preview renders far fewer pixels.
+@@ -700,7 +702,8 @@ export class TrailFlyover {
+         const b = this.basemap;
+         const terrainUrl = this.opts.terrainUrl ?? TERRARIUM_URL;
+         const tiles = this.baseTiles();
+-        const dem = { type: 'raster-dem' as const, tiles: [terrainUrl], tileSize: 256, maxzoom: 14, encoding: 'terrarium' as const };
++        // Mapterhorn serves 512 px tiles; a custom terrainUrl (e.g. AWS) may be 256 px — see terrainTileSize.
++        const dem = { type: 'raster-dem' as const, tiles: [terrainUrl], tileSize: this.opts.terrainTileSize ?? (this.opts.terrainUrl ? 256 : 512), maxzoom: 14, encoding: 'terrarium' as const };
+         return {
+             version: 8,
+             sources: {
+diff --git a/test/hud.test.ts b/test/hud.test.ts
+index f5334b6..1e7246a 100644
+--- a/test/hud.test.ts
++++ b/test/hud.test.ts
+@@ -368,7 +368,7 @@ test('default HUD: long titles are shortened to fit, stats show moving time, not
+ });
+ 
+ test('attribution: a long credit line is wrapped, never cut off or wider than the picture', () => {
+-    const credit = 'Sources: Esri, HERE, Garmin, Intermap, increment P Corp., GEBCO, USGS, FAO, NPS, NRCAN, GeoBase, IGN, Kadaster NL, Ordnance Survey, Esri Japan, METI, Esri China (Hong Kong), © OpenStreetMap contributors, GIS User Community · terén: AWS Terrain Tiles';
++    const credit = 'Sources: Esri, HERE, Garmin, Intermap, increment P Corp., GEBCO, USGS, FAO, NPS, NRCAN, GeoBase, IGN, Kadaster NL, Ordnance Survey, Esri Japan, METI, Esri China (Hong Kong), © OpenStreetMap contributors, GIS User Community · terén: © Mapterhorn';
+     for (const width of [1080, 1920]) {
+         const { ctx, calls } = fakeCtx();
+         drawDefaultHud(ctx, frame({ width, attribution: credit }));
+-- 
+2.43.0
+

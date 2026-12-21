@@ -1,0 +1,162 @@
+From 6d666bc598717824cb8e4fdb4e52a21bc93b52e8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:17:06 +0100
+Subject: [PATCH 3/9] Flyover page: consent.js and consent mode, AdSense units,
+ working privacy settings link; logo moves below a long subtitle
+
+---
+ demo/main.ts      |  8 +++++++-
+ site/README.md    |  6 ++++++
+ site/flyover.html | 51 +++++++++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 62 insertions(+), 3 deletions(-)
+
+diff --git a/demo/main.ts b/demo/main.ts
+index ed0179b..0d752be 100644
+--- a/demo/main.ts
++++ b/demo/main.ts
+@@ -152,6 +152,8 @@ function demoHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
+ // ---------------------------------------------------------------- branding and title
+ 
+ const BRAND = ['onlinetopomap.com', 'powered by top-o-map.com'];
++/** The font the built-in panel uses for the subtitle, to measure it the same way. */
++const FONT_HUD = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+ /** Same origin on purpose: an image from another server would block the video export (tainted canvas). */
+ const BRAND_LOGO = '/favicon-96.png';
+ const logo = new Image();
+@@ -160,8 +162,11 @@ logo.src = BRAND_LOGO;
+ 
+ /** Logo and site name, top right, below the title. In the preview and in every export. */
+ function drawBrand(ctx: CanvasRenderingContext2D, f: HudFrame) {
+-    const s = f.scale, right = f.width - 44 * s, top = 96 * s, font = 'px Inter, system-ui, sans-serif';
++    const s = f.scale, right = f.width - 44 * s, font = 'px Inter, system-ui, sans-serif';
+     ctx.save();
++    // Next to the subtitle when there is room, otherwise below it (a long subtitle would run into the logo).
++    ctx.font = `500 ${Math.round(24 * s)}px ${FONT_HUD}`;
++    const subEnd = 44 * s + Math.min(ctx.measureText(f.subtitle || '').width, f.width - 88 * s);
+     ctx.textAlign = 'left';
+     ctx.textBaseline = 'top';
+     ctx.shadowColor = 'rgba(0,0,0,.5)';
+@@ -171,6 +176,7 @@ function drawBrand(ctx: CanvasRenderingContext2D, f: HudFrame) {
+     ctx.font = `500 ${Math.round(23 * s)}${font}`;
+     w = Math.max(w, ctx.measureText(BRAND[1]).width);
+     const x = right - w;
++    const top = !f.subtitle || subEnd < x - 110 * s ? 96 * s : 140 * s;
+     ctx.fillStyle = 'rgba(255,255,255,.8)';
+     ctx.fillText(BRAND[1], x, top + 41 * s);
+     ctx.font = `600 ${Math.round(34 * s)}${font}`;
+diff --git a/site/README.md b/site/README.md
+index 60ed074..8d23952 100644
+--- a/site/README.md
++++ b/site/README.md
+@@ -16,3 +16,9 @@ Then upload to the web server, next to the existing files:
+ `maplibre-gl-worker.mjs` and `maplibre-gl.css` in `dist/` stay as they are.
+ The logo in the video is the site's `/favicon-96.png`; it must stay on the same domain,
+ otherwise the browser blocks the video export.
++
++The page loads, in this order and before anything else (as the site's other pages do):
++`/consent.js` (terms pop-up), Google consent-mode defaults, then AdSense with Google's CMP.
++Ads: one unit per page view — "Flyover - vertikal" (slot 6784048427) beside the video on screens
++from 1100 px wide, otherwise "Flyover - waagrecht" (slot 2710915355) in the controls. An empty or
++blocked unit gives its space back.
+diff --git a/site/flyover.html b/site/flyover.html
+index 64f5b18..1b8c844 100644
+--- a/site/flyover.html
++++ b/site/flyover.html
+@@ -3,6 +3,18 @@
+ <head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
++<!-- Reihenfolge nicht aendern: 1. AGB-Hinweis  2. Einwilligungs-Voreinstellung  3. AdSense mit Google-CMP -->
++<script src="/consent.js"></script>
++<script>
++window.dataLayer = window.dataLayer || [];
++function gtag(){dataLayer.push(arguments);}
++gtag('consent', 'default', {
++  'ad_storage': 'denied', 'ad_user_data': 'denied', 'ad_personalization': 'denied', 'analytics_storage': 'denied',
++  'wait_for_update': 500,
++  'region': ['AT','BE','BG','CH','CY','CZ','DE','DK','EE','ES','FI','FR','GB','GR','HR','HU','IE','IS','IT','LI','LT','LU','LV','MT','NL','NO','PL','PT','RO','SE','SI','SK']
++});
++</script>
++<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3957568774109025" crossorigin="anonymous"></script>
+ <title>3D Flyover of your GPX Track | OnlineTopoMap</title>
+ <meta name="description" content="Create a smooth 3D fly-over of your GPS track on the OnlineTopoMap topographic map – free, in your browser, with MP4/WebM video export.">
+ <meta name="theme-color" content="#FFFFFF">
+@@ -137,6 +149,12 @@
+     .fx-app #bigPlay { width:68px; height:68px; }
+   }
+   @media (hover:none) { .fx-app .drop small { display:none; } }
++  /* Advertising */
++  .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 160px; }
++  .fx-rail { background:var(--bg-soft); border-left:1px solid var(--line); overflow:hidden; padding:16px 0; }
++  .fx-rail ins { width:100%; }
++  @media (min-width:1600px) { .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 300px; } }
++  .fx-ad-inline { margin-top:28px; overflow:hidden; }
+   @media (prefers-reduced-motion:reduce) { .fx-app * { transition:none !important; } }
+ </style>
+ </head>
+@@ -261,6 +279,9 @@
+         <button type="button" data-v="wide" aria-pressed="false"><span class="shape"><i style="width:46px;height:26px"></i></span>Wide<small>16:9</small></button>
+       </div>
+ 
++      <!-- Werbung schmal/mobil: "Flyover - waagrecht" (nur eine Anzeige pro Seite, siehe Skript unten) -->
++      <div class="fx-ad fx-ad-inline" id="adInline" hidden></div>
++
+       <details class="fx-more" id="more">
+         <summary><span>More options<small>Map, camera, labels, file types</small></span><span class="changed" id="changed" hidden></span></summary>
+ 
+@@ -379,6 +400,8 @@
+       <span class="time" id="time">0.0 / 0.0 s</span>
+     </div>
+   </main>
++  <!-- Werbung breit: "Flyover - vertikal" -->
++  <div class="fx-ad fx-rail" id="adRail" hidden></div>
+ </div>
+ 
+ <script>
+@@ -508,6 +531,30 @@
+       if (e.code === 'Space' && e.target.closest && e.target.closest('button, summary, select, a')) e.stopPropagation();
+     }, true);
+ 
++    // ---- Advertising (Google AdSense; consent via Google CMP and consent mode in <head>) ----
++    // One unit per page, chosen by the window size when the page opens:
++    // wide screens get the vertical unit beside the video, narrow ones the horizontal unit in the controls.
++    (function () {
++      var wide = matchMedia('(min-width:1100px) and (min-height:561px)').matches;
++      var host = $(wide ? 'adRail' : 'adInline');
++      var ins = document.createElement('ins');
++      ins.className = 'adsbygoogle';
++      ins.style.display = 'block';
++      ins.setAttribute('data-ad-client', 'ca-pub-3957568774109025');
++      ins.setAttribute('data-ad-slot', wide ? '6784048427' : '2710915355');   // Flyover - vertikal / Flyover - waagrecht
++      ins.setAttribute('data-ad-format', 'auto');
++      ins.setAttribute('data-full-width-responsive', 'true');
++      host.appendChild(ins);
++      host.hidden = false;
++      if (wide) $('fx').classList.add('has-rail');
++      try { (window.adsbygoogle = window.adsbygoogle || []).push({}); } catch (e) {}
++      // No ad (none to show, blocked, no consent): give the space back.
++      function collapse() { host.hidden = true; $('fx').classList.remove('has-rail'); }
++      new MutationObserver(function () { if (ins.getAttribute('data-ad-status') === 'unfilled') collapse(); })
++        .observe(ins, { attributes: true, attributeFilter: ['data-ad-status'] });
++      setTimeout(function () { if (ins.getAttribute('data-ad-status') !== 'filled' && ins.offsetHeight < 20) collapse(); }, 8000);
++    })();
++
+     refresh(); count();
+   })();
+ </script>
+@@ -549,10 +596,10 @@
+       }).catch(function () { prompt('Link', url); });
+     });
+ 
+-    // "Privacy settings": hook this up to your consent.js (the function name depends on your script)
++    // "Privacy settings": opens the settings of consent.js
+     document.getElementById('privacySettings').addEventListener('click', function (e) {
+       e.preventDefault(); setMenu(false);
+-      if (window.otmConsent && typeof window.otmConsent.open === 'function') window.otmConsent.open();
++      if (typeof window.openPrivacySettings === 'function') window.openPrivacySettings();
+     });
+   })();
+ </script>
+-- 
+2.43.0
+

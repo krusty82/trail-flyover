@@ -1,0 +1,151 @@
+From 3f01b51b6767c5ba28eb3bb61303da7db4e79994 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:28:29 +0100
+Subject: [PATCH 4/9] Flyover page: ads laid out like the map pages (side rail
+ from 1000 px, bottom strip below); fix false 'changed' badge on load
+
+---
+ site/README.md    |  8 ++++---
+ site/flyover.html | 55 +++++++++++++++++++++++++++++------------------
+ 2 files changed, 39 insertions(+), 24 deletions(-)
+
+diff --git a/site/README.md b/site/README.md
+index 8d23952..2f98bd5 100644
+--- a/site/README.md
++++ b/site/README.md
+@@ -19,6 +19,8 @@ otherwise the browser blocks the video export.
+ 
+ The page loads, in this order and before anything else (as the site's other pages do):
+ `/consent.js` (terms pop-up), Google consent-mode defaults, then AdSense with Google's CMP.
+-Ads: one unit per page view — "Flyover - vertikal" (slot 6784048427) beside the video on screens
+-from 1100 px wide, otherwise "Flyover - waagrecht" (slot 2710915355) in the controls. An empty or
+-blocked unit gives its space back.
++Ads: one unit per page view, laid out like the map pages with the classes from `style.css`:
++from 1000 px wide "Flyover - vertikal" (slot 6784048427) in an `.ad-rail` column beside the video
++(160 px, from 1700 px 300 px); below that "Flyover - waagrecht" (slot 2710915355) as an `.ad-banner`
++strip at the bottom of the page (320×50, from 768 px 728×90). None in windows under 561 px high.
++An empty or blocked unit gives its space back.
+diff --git a/site/flyover.html b/site/flyover.html
+index 1b8c844..44538a2 100644
+--- a/site/flyover.html
++++ b/site/flyover.html
+@@ -140,7 +140,8 @@ gtag('consent', 'default', {
+     .fx-app .time { min-width:0; }
+     .fx-app aside { border-right:0; border-top:1px solid var(--line); }
+     .fx-scroll { overflow:visible; padding:20px 16px 24px; }
+-    .fx-foot { position:sticky; bottom:0; z-index:20; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
++    .ad-banner.fx-banner { position:sticky; bottom:0; z-index:21; }
++    .fx-foot { position:sticky; bottom:var(--fx-banner-h, 0px); z-index:20; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
+     .fx-app h1 { font-size:1.4rem; }
+     .fx-app h2 { margin-top:20px; }
+     .fx-scroll { padding-top:16px; }
+@@ -149,12 +150,11 @@ gtag('consent', 'default', {
+     .fx-app #bigPlay { width:68px; height:68px; }
+   }
+   @media (hover:none) { .fx-app .drop small { display:none; } }
+-  /* Advertising */
++  /* Advertising: .ad-rail and .ad-banner come from style.css (same look as the map pages) */
+   .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 160px; }
+-  .fx-rail { background:var(--bg-soft); border-left:1px solid var(--line); overflow:hidden; padding:16px 0; }
+-  .fx-rail ins { width:100%; }
+-  @media (min-width:1600px) { .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 300px; } }
+-  .fx-ad-inline { margin-top:28px; overflow:hidden; }
++  @media (min-width:1700px) { .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 300px; } }
++  .ad-banner.fx-banner { flex:none; }
++  .ad-banner.fx-banner[hidden] { display:none; }
+   @media (prefers-reduced-motion:reduce) { .fx-app * { transition:none !important; } }
+ </style>
+ </head>
+@@ -279,9 +279,6 @@ gtag('consent', 'default', {
+         <button type="button" data-v="wide" aria-pressed="false"><span class="shape"><i style="width:46px;height:26px"></i></span>Wide<small>16:9</small></button>
+       </div>
+ 
+-      <!-- Werbung schmal/mobil: "Flyover - waagrecht" (nur eine Anzeige pro Seite, siehe Skript unten) -->
+-      <div class="fx-ad fx-ad-inline" id="adInline" hidden></div>
+-
+       <details class="fx-more" id="more">
+         <summary><span>More options<small>Map, camera, labels, file types</small></span><span class="changed" id="changed" hidden></span></summary>
+ 
+@@ -401,8 +398,10 @@ gtag('consent', 'default', {
+     </div>
+   </main>
+   <!-- Werbung breit: "Flyover - vertikal" -->
+-  <div class="fx-ad fx-rail" id="adRail" hidden></div>
++  <div class="ad-rail ad-rail-end" id="adRail" aria-label="Advertisement" hidden></div>
+ </div>
++<!-- Werbung schmal: "Flyover - waagrecht", Streifen am unteren Rand wie auf den Kartenseiten (Klassen aus style.css) -->
++<div class="ad-banner fx-banner" id="adBanner" aria-label="Advertisement" hidden></div>
+ 
+ <script>
+   // Simple mode for the flyover. main.js is unchanged and keeps driving the same element ids;
+@@ -435,6 +434,7 @@ gtag('consent', 'default', {
+       $('videoNote').textContent = !ready ? '' : 'MP4, ' + Math.round(total) + ' seconds' +
+         (/could not be loaded/.test(msg) ? ', without place names' : '');
+       if (!b) $('exportMp4').disabled = !ready;
++      if (ready) count();   // the map list is filled by main.js only after this script ran
+     }
+     ['status', 'time', 'play'].forEach(function (id) { watch(id, refresh); });
+     watch('cancel', refresh, { attributes: true, attributeFilter: ['disabled'] });
+@@ -504,7 +504,7 @@ gtag('consent', 'default', {
+         if (std.getAttribute('aria-pressed') !== 'true') list.push(function () { std.click(); });
+       });
+       Object.keys(SELECTS).forEach(function (id) {
+-        if ($(id).value !== SELECTS[id]) list.push(function () { $(id).value = SELECTS[id]; $(id).dispatchEvent(new Event('change')); });
++        if ($(id).options.length && $(id).value !== SELECTS[id]) list.push(function () { $(id).value = SELECTS[id]; $(id).dispatchEvent(new Event('change')); });
+       });
+       INPUTS.forEach(function (id) {
+         var el = $(id), box = el.type === 'checkbox';
+@@ -532,27 +532,40 @@ gtag('consent', 'default', {
+     }, true);
+ 
+     // ---- Advertising (Google AdSense; consent via Google CMP and consent mode in <head>) ----
+-    // One unit per page, chosen by the window size when the page opens:
+-    // wide screens get the vertical unit beside the video, narrow ones the horizontal unit in the controls.
++    // One unit per page, chosen by the window size when the page opens, as on the map pages:
++    // from 1000 px the vertical unit in a column beside the video (.ad-rail), below that a strip at the
++    // bottom (.ad-banner: 320x50, from 768 px 728x90). Very flat windows (phone held sideways) get none.
+     (function () {
+-      var wide = matchMedia('(min-width:1100px) and (min-height:561px)').matches;
+-      var host = $(wide ? 'adRail' : 'adInline');
++      if (!matchMedia('(min-height:561px)').matches) return;
++      var wide = matchMedia('(min-width:1000px)').matches;
++      var host = $(wide ? 'adRail' : 'adBanner');
+       var ins = document.createElement('ins');
+       ins.className = 'adsbygoogle';
+-      ins.style.display = 'block';
+       ins.setAttribute('data-ad-client', 'ca-pub-3957568774109025');
+-      ins.setAttribute('data-ad-slot', wide ? '6784048427' : '2710915355');   // Flyover - vertikal / Flyover - waagrecht
+-      ins.setAttribute('data-ad-format', 'auto');
+-      ins.setAttribute('data-full-width-responsive', 'true');
++      if (wide) {
++        ins.style.display = 'block';
++        ins.setAttribute('data-ad-slot', '6784048427');   // Flyover - vertikal
++        ins.setAttribute('data-ad-format', 'auto');
++        ins.setAttribute('data-full-width-responsive', 'true');
++      } else {
++        ins.className += ' ad-banner-unit';   // fixed size from style.css, as on the map pages
++        ins.setAttribute('data-ad-slot', '2710915355');   // Flyover - waagrecht
++      }
+       host.appendChild(ins);
+       host.hidden = false;
++      document.body.classList.add(wide ? 'fx-has-rail' : 'fx-has-banner');
+       if (wide) $('fx').classList.add('has-rail');
+       try { (window.adsbygoogle = window.adsbygoogle || []).push({}); } catch (e) {}
++      // On phones "Create video" sits right above the strip.
++      if (!wide && window.ResizeObserver) new ResizeObserver(function () {
++        document.body.style.setProperty('--fx-banner-h', host.offsetHeight + 'px');
++      }).observe(host);
+       // No ad (none to show, blocked, no consent): give the space back.
+-      function collapse() { host.hidden = true; $('fx').classList.remove('has-rail'); }
++      function collapse() { host.hidden = true; $('fx').classList.remove('has-rail'); document.body.classList.remove('fx-has-rail', 'fx-has-banner'); document.body.style.removeProperty('--fx-banner-h'); }
+       new MutationObserver(function () { if (ins.getAttribute('data-ad-status') === 'unfilled') collapse(); })
+         .observe(ins, { attributes: true, attributeFilter: ['data-ad-status'] });
+-      setTimeout(function () { if (ins.getAttribute('data-ad-status') !== 'filled' && ins.offsetHeight < 20) collapse(); }, 8000);
++      // AdSense never got to the unit (script blocked or not loaded): no status at all after 8 s.
++      setTimeout(function () { if (!ins.getAttribute('data-adsbygoogle-status') || ins.getAttribute('data-ad-status') === 'unfilled') collapse(); }, 8000);
+     })();
+ 
+     refresh(); count();
+-- 
+2.43.0
+

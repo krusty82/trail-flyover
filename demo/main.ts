@@ -1,6 +1,7 @@
 import * as maplibregl from 'maplibre-gl';
 import {
-    TrailFlyover, parseGpx, BASEMAPS, LABEL_REACH, fetchPlaceLabels, formatDistance, drawDefaultHud,
+    TrailFlyover, parseGpx, BASEMAPS, LABEL_REACH, fetchPlaceLabels, fetchVectorPlaceLabels, PlaceLabelsError, CAMERA_PRESETS,
+    formatDistance, drawDefaultHud,
     type TrackPoint, type FlyoverLabel, type PresetId, type VideoFormat, type HudFrame, type FlightStop,
 } from '../src/index.ts';
 
@@ -12,6 +13,8 @@ const OUTPUTS = {
 type Aspect = keyof typeof OUTPUTS;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+/** Controls that only the onlinetopomap page has; the plain demo page works without them. */
+const opt = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
 const stage = $('stage');
 
 const state = {
@@ -21,21 +24,51 @@ const state = {
     /** Multiplier of the default per-kind distance a place may be from the track. */
     reach: 1,
     snow: false,
-    snowline: 0,
-    basemap: 'esri-satellite',
+    snowline: 1000,
+    basemap: 'otm-2x',
+    /** Highest tile zoom to request; 0 = the basemap's own maximum. */
+    maxzoom: 0,
+    /** One tile zoom level on screen in tilted views (MapLibre tile LOD). */
+    oneLevel: true,
     preset: 'drone' as PresetId,
     duration: 0,
-    exaggeration: 1.4,
+    exaggeration: 1,
     labelsOn: true,
-    profile: false,
+    profile: true,
     stops: false,
     ghost: true,
+    /** Intro and outro in seconds; null = chosen by the planner. */
+    intro: null as number | null,
+    outro: null as number | null,
+    /** Speed cell in the panel (needs times in the GPX). */
+    speed: 'off' as 'off' | 'current' | 'max',
+    /** Title and subtitle typed by the user; null = from the GPX (name, date of the ride). */
+    title: null as string | null,
+    subtitleText: null as string | null,
     points: [] as TrackPoint[],
     name: '',
     subtitle: '',
-    labels: [] as FlyoverLabel[],
     /** Named waypoints from the GPX itself — always available, no network. */
     waypoints: [] as FlyoverLabel[],
+    waypointsOn: true,
+    /** Towns and peaks (place-name tiles) and, separately, passes and sights (detailed tiles). */
+    places: [] as FlyoverLabel[],
+    pois: [] as FlyoverLabel[],
+    passesOn: true,
+    sightsOn: true,
+    /** A sign where the track is fastest (needs times in the GPX; from SPEED_SIGN_MIN). */
+    speedSign: true,
+    topSpeedLabel: null as FlyoverLabel | null,
+    /** Camera: turn around the trail (deg, 0 = from behind), tilt and distance; 'auto' = preset. */
+    lookFrom: 0,
+    /** Preferred compass direction the camera looks towards (0 = north, camera in the south); null = just follow the track. */
+    prefHeading: null as number | null,
+    /** Max. deviation from prefHeading in degrees. */
+    maxTurn: 60,
+    tilt: 'auto' as 'auto' | 'steep' | 'flat',
+    distance: 1,
+    /** Seconds the whole route stays at the end. */
+    endHold: 2,
     gpxUrl: '' as string,
 };
 
@@ -54,10 +87,25 @@ function setPressed(groupId: string, value: string) {
 }
 
 /** During export/prefetch every control is locked (the player rejects changes then); only Cancel works. */
+let exporting = false;
+/** Labels that arrived during an export: the player takes no changes then, they follow right after. */
+let labelsPending = false;
+
 function setBusy(b: boolean) {
+    exporting = b;
     for (const el of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('aside select, aside input, aside button, .bar button, .bar input')) {
         el.disabled = el.id === 'cancel' ? !b : b;
     }
+    if (!b && labelsPending) {
+        labelsPending = false;
+        void applyLabels();
+    }
+}
+
+/** Shows the current signs; during an export they wait until it is done (a running export takes no changes). */
+async function applyLabels() {
+    if (exporting) { labelsPending = true; return; }
+    await apply({ labels: composeLabels() });
 }
 
 /** Applies an option change; problems (missing API key, export running) go to the status line. */
@@ -65,6 +113,8 @@ async function apply(patch: Parameters<TrailFlyover['update']>[0]) {
     try {
         await fly?.update(patch);
         renderMeta();
+        // A new flight has a new pace: the speed sign's lead (seconds before the spot) moves with it.
+        if (fly && 'flight' in patch) await refreshSpeedSign(fly);
     } catch (err) {
         status(`Error: ${(err as Error).message}`);
     }
@@ -87,7 +137,12 @@ function demoStops(): FlightStop[] {
 }
 
 function flightOptions() {
-    return { preset: state.preset, duration: state.duration || undefined, camera: state.camera, stops: demoStops() };
+    return {
+        preset: state.preset, duration: state.duration || undefined, camera: state.camera, stops: demoStops(),
+        intro: state.intro ?? undefined, outro: state.outro ?? undefined, endHold: state.endHold,
+        headingOffset: state.lookFrom, rangeScale: state.distance, pitch: tiltPitch(),
+        ...(state.prefHeading !== null ? { preferHeading: state.prefHeading, maxTurn: state.maxTurn } : {}),
+    };
 }
 
 /**
@@ -96,6 +151,7 @@ function flightOptions() {
  */
 function demoHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
     drawDefaultHud(ctx, f);
+    drawBrand(ctx, f);
     const stop = f.stop;
     if (!stop) return;
     // Fade in over the first 0.5 s and out over the last 0.5 s of the stop.
@@ -131,6 +187,78 @@ function demoHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
     ctx.restore();
 }
 
+// ---------------------------------------------------------------- branding and title
+
+const BRAND = ['OnlineTopoMap.com', 'powered by Top-O-Map.com'];
+/** The font the built-in panel uses for the subtitle, to measure it the same way. */
+const FONT_HUD = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+/** Same origin on purpose: an image from another server would block the video export (tainted canvas). */
+const BRAND_LOGO = '/favicon-96.png';
+const logo = new Image();
+logo.onload = () => fly?.setMeta({});
+logo.src = BRAND_LOGO;
+
+/** Logo and site name, top right, below the title. In the preview and in every export. */
+function drawBrand(ctx: CanvasRenderingContext2D, f: HudFrame) {
+    const s = f.scale, right = f.width - 44 * s, font = 'px Inter, system-ui, sans-serif';
+    ctx.save();
+    // Next to the subtitle when there is room, otherwise below it (a long subtitle would run into the logo).
+    ctx.font = `500 ${Math.round(24 * s)}px ${FONT_HUD}`;
+    const subEnd = 44 * s + Math.min(ctx.measureText(f.subtitle || '').width, f.width - 88 * s);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.shadowColor = 'rgba(0,0,0,.5)';
+    ctx.shadowBlur = 8 * s;
+    ctx.font = `600 ${Math.round(34 * s)}${font}`;
+    let w = ctx.measureText(BRAND[0]).width;
+    ctx.font = `500 ${Math.round(23 * s)}${font}`;
+    w = Math.max(w, ctx.measureText(BRAND[1]).width);
+    const x = right - w;
+    const top = !f.subtitle || subEnd < x - 110 * s ? 96 * s : 140 * s;
+    ctx.fillStyle = 'rgba(255,255,255,.8)';
+    ctx.fillText(BRAND[1], x, top + 41 * s);
+    ctx.font = `600 ${Math.round(34 * s)}${font}`;
+    ctx.fillStyle = 'rgba(255,255,255,.95)';
+    ctx.fillText(BRAND[0], x, top);
+    if (logo.complete && logo.naturalWidth) {
+        ctx.fillStyle = '#fff'; // the icon is transparent inside
+        ctx.beginPath();
+        ctx.arc(x - 49 * s, top + 32 * s, 33 * s, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.drawImage(logo, x - 84 * s, top - 3 * s, 70 * s, 70 * s);
+    }
+    ctx.restore();
+}
+
+/** Title and subtitle as shown: the user's text, otherwise the GPX name and the date of the ride. */
+function videoMeta() {
+    return { title: state.title ?? state.name, subtitle: state.subtitleText ?? state.subtitle };
+}
+
+/** Camera tilt from the preset's: "steep" looks more from above (past hills), "flat" towards the horizon. */
+function tiltPitch() {
+    if (state.tilt === 'auto' || state.mode === '2d') return undefined;
+    const p = CAMERA_PRESETS[state.preset]?.pitch ?? 60;
+    return state.tilt === 'steep' ? Math.max(25, p - 18) : Math.min(78, p + 10);
+}
+
+/** Below this top speed (km/h) there is no sign: a walk or a city ride needs none. */
+const SPEED_SIGN_MIN = 20;
+
+/** Everything shown as a sign, by the switches of the page. */
+function composeLabels(): FlyoverLabel[] {
+    const own = state.waypointsOn ? state.waypoints : [];
+    // A pass or sight the user already has as a waypoint is shown once, with the user's name.
+    const ownSpot = (l: FlyoverLabel) => own.some(w => Math.hypot((w.lon - l.lon) * 111320 * Math.cos((l.lat * Math.PI) / 180), (w.lat - l.lat) * 111320) < 150);
+    return [
+        ...own,
+        ...(state.labelsOn ? state.places : []),
+        ...state.pois.filter(l => (l.kind === 'pass' ? state.passesOn : state.sightsOn) && !ownSpot(l)),
+        ...(state.speedSign && state.topSpeedLabel ? [state.topSpeedLabel] : []),
+    ];
+}
+
 function labelReach() {
     return Object.fromEntries(Object.entries(LABEL_REACH).map(([kind, m]) => [kind, m * state.reach]));
 }
@@ -141,7 +269,7 @@ function renderMeta() {
     const m = plan.meta;
     const rows: Array<[string, string, string?]> = [
         ['Track length', formatDistance(plan.length)],
-        ['Video', `${plan.duration.toFixed(1)} s (intro ${m.intro.toFixed(1)} s, outro ${m.outro.toFixed(1)} s${plan.stops.length ? `, ${plan.stops.length} stops` : ''})`],
+        ['Video', `${plan.duration.toFixed(1)} s (intro ${m.intro.toFixed(1)} s, outro ${m.outro.toFixed(1)} s, end ${m.endHold.toFixed(1)} s${plan.stops.length ? `, ${plan.stops.length} stops` : ''})`],
         ['Camera', `${m.camera === 'static' ? 'static, ' : ''}${(m.range / 1000).toFixed(1)} km from the target, pitch ${Math.round(m.pitch)}°`],
         ['Speed', `${Math.round(m.followSpeed * 3.6).toLocaleString('en-US')} km/h over the ground`],
         ['Place names', `${fly!.labelCount} on the route`],
@@ -182,6 +310,15 @@ function reportPacing() {
 
 // ---------------------------------------------------------------- player lifecycle
 
+function tileLodOpt() {
+    return state.oneLevel ? { maxZoomLevelsOnScreen: 1, tileCountMaxMinRatio: 5 } : undefined;
+}
+
+function basemapOpt() {
+    const b = BASEMAPS[state.basemap];
+    return state.maxzoom ? { ...b, maxzoom: Math.min(state.maxzoom, b.maxzoom) } : state.basemap;
+}
+
 async function createPlayer() {
     abort?.abort();
     fly?.destroy();
@@ -190,12 +327,15 @@ async function createPlayer() {
     const player = new TrailFlyover(stage, {
         maplibregl,
         output: OUTPUTS[state.aspect],
-        basemap: state.basemap,
+        basemap: basemapOpt(),
+        apiKeys: { topomap: TOPOMAP_KEY },
+        tileLod: tileLodOpt(),
         exaggeration: state.exaggeration,
         flight: flightOptions(),
-        labels: state.labelsOn ? state.labels : [],
+        labels: composeLabels(),
         labelReach: labelReach(),
         elevationProfile: state.profile,
+        speed: state.speed === 'off' ? null : state.speed,
         hud: demoHud,
         ghostTrail: state.ghost,
         mode: state.mode,
@@ -216,9 +356,12 @@ async function createPlayer() {
         if (s === 'paused' || s === 'ended') reportPacing();
     });
     player.on('status', s => status(s));
-    await player.load(state.points, { title: state.name, subtitle: state.subtitle });
+    await player.load(state.points, videoMeta());
     if (player !== fly) return; // replaced by a newer player while loading (aspect switched, new GPX)
     renderMeta();
+    await refreshSpeedSign(player);
+    const hint = opt('speedHint');
+    if (hint) hint.textContent = player.flightPlan?.statsAt(0).speed == null ? 'This track has no times, so no speed can be shown.' : '';
     status('Ready. Tip: “Preload tiles” before playing = no holes in the map.', 0);
 }
 
@@ -231,9 +374,18 @@ async function loadGpxText(text: string, fallbackName: string) {
     const t0 = gpx.points.find(p => p.time)?.time;
     state.subtitle = t0 ? new Date(t0).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
     $('trackInfo').textContent = `${state.name} · ${gpx.points.length.toLocaleString('en-US')} points`;
-    state.labels = state.waypoints;
+    // A new track brings its own name and date.
+    state.title = state.subtitleText = null;
+    const ti = opt<HTMLInputElement>('videoTitle'), su = opt<HTMLInputElement>('videoSubtitle');
+    if (ti) ti.value = state.name;
+    if (su) su.value = state.subtitle;
+
+    state.places = [];
+    state.pois = [];
+    state.topSpeedLabel = null;
     await createPlayer();
     if (state.labelsOn) void loadLabels();
+    void loadPois();
 }
 
 let labelRun = 0;
@@ -245,12 +397,59 @@ async function loadLabels() {
         const local = state.gpxUrl ? await fetch(state.gpxUrl.replace(/\.gpx$/i, '.places.json')).catch(() => null) : null;
         const places: FlyoverLabel[] = local?.ok ? await local.json() : await fetchPlaceLabels(state.points);
         if (run !== labelRun) return;
-        state.labels = [...state.waypoints, ...places];
-        await apply({ labels: state.labelsOn ? state.labels : [] });
-        status(`Place names: ${fly?.labelCount ?? 0} on the route (of ${state.labels.length} around it)`);
+        state.places = places;
+        await applyLabels();
+        status(`Place names: ${fly?.labelCount ?? 0} on the route (of ${composeLabels().length} around it)`);
     } catch (err) {
         if (run === labelRun) status(`Place names could not be loaded (${(err as Error).message}).`);
     }
+}
+
+let poiRun = 0;
+/**
+ * Passes and sights close to the track. Sights are in the detailed tiles (zoom 14) only; for a track
+ * too long for those, passes alone come from the place-name zoom.
+ */
+async function loadPois() {
+    const run = ++poiRun;
+    const near = { kinds: [] as string[], peaks: false, maxOffTrack: 300 };
+    let pois: FlyoverLabel[] = [];
+    try {
+        try {
+            pois = await fetchVectorPlaceLabels(state.points, { ...near, zoom: 14, passes: true, sights: true, maxTiles: 400 });
+        } catch (err) {
+            if (err instanceof PlaceLabelsError) pois = err.labels;
+            else if (/even at zoom/.test((err as Error).message)) pois = await fetchVectorPlaceLabels(state.points, { ...near, zoom: 12, passes: true });
+            else throw err;
+        }
+    } catch (err) {
+        if (err instanceof PlaceLabelsError) pois = err.labels;
+        else return; // passes and sights are a bonus; the video works without them
+    }
+    if (run !== poiRun) return;
+    state.pois = pois;
+    await applyLabels();
+}
+
+/** Recomputes the speed sign for the player's current plan and shows it if it changed. */
+async function refreshSpeedSign(player: TrailFlyover) {
+    const before = state.topSpeedLabel;
+    updateSpeedSign(player);
+    const after = state.topSpeedLabel;
+    if (state.speedSign && (before?.name !== after?.name || before?.along !== after?.along) && player === fly) {
+        await player.update({ labels: composeLabels() });
+    }
+}
+
+/** The sign at the fastest spot, from the plan (it filters GPS glitches). */
+function updateSpeedSign(player: TrailFlyover) {
+    const top = player.flightPlan?.topSpeed;
+    const kmh = top ? Math.round(top.speed * 3.6) : 0;
+    state.topSpeedLabel = top && kmh >= SPEED_SIGN_MIN
+        // About 2.5 s before the trail gets there: the sign is in the picture ahead of the trail and
+        // the trail runs into it (placed exactly at the tip, it slides out at the bottom at once).
+        ? { lon: top.lon, lat: top.lat, along: Math.max(0, top.s - (player.flightPlan?.meta.followSpeed ?? 0) * 2.5), name: `Top speed ${kmh} km/h`, kind: 'speed', color: '#e5484d' }
+        : null;
 }
 
 // ---------------------------------------------------------------- export
@@ -269,7 +468,9 @@ async function saveBlob(blob: Blob, filename: string) {
 }
 
 function slug() {
-    return (state.name || 'trasa').normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'trasa';
+    const name = videoMeta().title || 'flyover';
+    return name.replace(/ä/gi, 'ae').replace(/ö/gi, 'oe').replace(/ü/gi, 'ue').replace(/ß/g, 'ss')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'flyover';
 }
 
 async function runExport(kind: VideoFormat | 'png') {
@@ -304,8 +505,11 @@ async function runExport(kind: VideoFormat | 'png') {
 
 // ---------------------------------------------------------------- wiring
 
+/** Key for the Top-O-Map tile server. It is visible in the browser anyway: restrict it to your domains on the server. */
+const TOPOMAP_KEY = 'LnVlv0cDl9gyaVskfFiBhh6jtPEKC91Q';
+const DEMO_BASEMAPS = ['otm-2x', 'otm', 'otm-tom2x', 'otm-relief'];
 const bmSelect = $('basemap') as HTMLSelectElement;
-for (const b of Object.values(BASEMAPS)) bmSelect.add(new Option(b.label, b.id));
+for (const id of DEMO_BASEMAPS) bmSelect.add(new Option(BASEMAPS[id].label, id));
 bmSelect.value = state.basemap;
 const showBasemapHint = () => {
     const b = BASEMAPS[state.basemap];
@@ -321,7 +525,17 @@ showBasemapHint();
 bmSelect.onchange = async () => {
     state.basemap = bmSelect.value;
     showBasemapHint();
-    await apply({ basemap: state.basemap });
+    await apply({ basemap: basemapOpt() });
+};
+const oneLevelBox = opt<HTMLInputElement>('oneLevel');
+if (oneLevelBox) oneLevelBox.onchange = async e => {
+    state.oneLevel = (e.target as HTMLInputElement).checked;
+    await apply({ tileLod: tileLodOpt() });
+};
+const maxzoomSel = opt<HTMLSelectElement>('maxzoom');
+if (maxzoomSel) maxzoomSel.onchange = async e => {
+    state.maxzoom = Number((e.target as HTMLSelectElement).value);
+    await apply({ basemap: basemapOpt() });
 };
 
 $('aspect').onclick = async e => {
@@ -337,7 +551,8 @@ $('mode').onclick = async e => {
     state.mode = v;
     setPressed('mode', v);
     dimPreset();
-    await apply({ mode: v });
+    // The tilt setting applies to the 3D camera only.
+    await apply({ mode: v, flight: flightOptions() });
 };
 /** Camera style presets only apply to a flying 3D camera. */
 function dimPreset() {
@@ -357,7 +572,7 @@ $('camera').onclick = async e => {
 };
 ($('reach') as HTMLInputElement).onchange = async () => {
     await apply({ labelReach: labelReach() });
-    status(`Place names: ${fly?.labelCount ?? 0} on the route (of ${state.labels.length} around it)`);
+    status(`Place names: ${fly?.labelCount ?? 0} on the route (of ${composeLabels().length} around it)`);
 };
 ($('snow') as HTMLInputElement).onchange = async e => {
     state.snow = (e.target as HTMLInputElement).checked;
@@ -395,8 +610,8 @@ $('preset').onclick = async e => {
 };
 ($('labels') as HTMLInputElement).onchange = async e => {
     state.labelsOn = (e.target as HTMLInputElement).checked;
-    if (state.labelsOn && state.labels.length === state.waypoints.length) await loadLabels();
-    else await apply({ labels: state.labelsOn ? state.labels : [] });
+    if (state.labelsOn && !state.places.length) await loadLabels();
+    else await apply({ labels: composeLabels() });
 };
 ($('profile') as HTMLInputElement).onchange = async e => {
     state.profile = (e.target as HTMLInputElement).checked;
@@ -409,6 +624,61 @@ $('preset').onclick = async e => {
 ($('ghost') as HTMLInputElement).onchange = async e => {
     state.ghost = (e.target as HTMLInputElement).checked;
     await apply({ ghostTrail: state.ghost });
+};
+
+const titleInput = opt<HTMLInputElement>('videoTitle');
+if (titleInput) titleInput.oninput = () => { state.title = titleInput.value.trim(); fly?.setMeta(videoMeta()); };
+const subtitleInput = opt<HTMLInputElement>('videoSubtitle');
+if (subtitleInput) subtitleInput.oninput = () => { state.subtitleText = subtitleInput.value.trim(); fly?.setMeta(videoMeta()); };
+for (const [id, key] of [['intro', 'intro'], ['outro', 'outro']] as const) {
+    const sel = opt<HTMLSelectElement>(id);
+    if (sel) sel.onchange = async () => {
+        state[key] = sel.value === '' ? null : Number(sel.value);
+        await apply({ flight: flightOptions() });
+    };
+}
+const onBox = (id: string, fn: (on: boolean) => void) => {
+    const el = opt<HTMLInputElement>(id);
+    if (el) el.onchange = async () => { fn(el.checked); await apply({ labels: composeLabels() }); };
+};
+onBox('waypoints', on => { state.waypointsOn = on; });
+onBox('passes', on => { state.passesOn = on; });
+onBox('sights', on => { state.sightsOn = on; });
+onBox('speedSign', on => { state.speedSign = on; });
+const flightSel = (id: string, fn: (v: string) => void) => {
+    const el = opt<HTMLInputElement | HTMLSelectElement>(id);
+    if (el) el.onchange = async () => { fn(el.value); await apply({ flight: flightOptions() }); };
+};
+flightSel('lookFrom', v => { state.lookFrom = Number(v); });
+// Slider: -45 = off (follow the track), 0 = N, 45 = NE, … 315 = NW (compass degrees the camera looks towards).
+flightSel('prefHeading', v => { const n = Number(v); state.prefHeading = Number.isFinite(n) && n >= 0 ? n % 360 : null; });
+flightSel('maxTurn', v => { state.maxTurn = Number(v); });
+flightSel('tilt', v => { state.tilt = v as typeof state.tilt; });
+flightSel('distance', v => { state.distance = Number(v); });
+flightSel('endHold', v => { state.endHold = Number(v); });
+const lookLabel = opt('lookFromLabel'), lookInput = opt<HTMLInputElement>('lookFrom');
+if (lookInput && lookLabel) lookInput.addEventListener('input', () => {
+    const v = Number(lookInput.value);
+    lookLabel.textContent = v === 0 ? 'from behind' : `${Math.abs(v)}° from the ${v > 0 ? 'right' : 'left'}`;
+});
+
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const prefLabel = opt('prefHeadingLabel'), prefInput = opt<HTMLInputElement>('prefHeading');
+if (prefInput && prefLabel) prefInput.addEventListener('input', () => {
+    const n = Number(prefInput.value);
+    if (!(n >= 0)) { prefLabel.textContent = 'follows the track'; return; }
+    const i = Math.round(n / 45) % 8;
+    prefLabel.textContent = `${COMPASS[i]} (from ${COMPASS[(i + 4) % 8]})`;
+});
+const turnLabel = opt('maxTurnLabel'), turnInput = opt<HTMLInputElement>('maxTurn');
+if (turnInput && turnLabel) turnInput.addEventListener('input', () => {
+    turnLabel.textContent = `±${Number(turnInput.value)}°`;
+});
+
+const speedSel = opt<HTMLSelectElement>('speed');
+if (speedSel) speedSel.onchange = async () => {
+    state.speed = speedSel.value as typeof state.speed;
+    await apply({ speed: state.speed === 'off' ? null : state.speed });
 };
 
 $('play').onclick = () => fly?.toggle();
@@ -442,7 +712,9 @@ $('exportWebm').onclick = () => runExport('webm');
 $('exportPng').onclick = () => runExport('png');
 $('cancel').onclick = () => abort?.abort();
 addEventListener('keydown', e => {
-    if (e.code === 'Space' && !(e.target instanceof HTMLInputElement)) { e.preventDefault(); fly?.toggle(); }
+    // On a focused control the space bar operates that control, not the player.
+    const t = e.target as HTMLElement;
+    if (e.code === 'Space' && !t.closest?.('input, textarea, select, button, summary, a')) { e.preventDefault(); fly?.toggle(); }
 });
 
 // Default track (?gpx=… or the sample selector)
@@ -467,7 +739,7 @@ function loadSample(url: string) {
         .catch(err => status(`Error: ${err.message}`));
 }
 const requested = new URLSearchParams(location.search).get('gpx');
-const gpxParam = sameOriginPath(requested) ?? 'tolmin.gpx';
+const gpxParam = sameOriginPath(requested) ?? 'AlpedHuez.gpx';
 if (requested && !sameOriginPath(requested)) status('The ?gpx= parameter only accepts .gpx files from this server.');
 ($('sample') as HTMLSelectElement).value = gpxParam;
 void loadSample(gpxParam);

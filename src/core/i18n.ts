@@ -9,6 +9,10 @@ export interface Strings {
     movingTime: string;
     time: string;
     elevation: string;
+    /** Label under the current speed, e.g. "speed". */
+    speed?: string;
+    /** Label under the top speed so far, e.g. "top speed". */
+    maxSpeed?: string;
     /** Unit after an elevation, e.g. "512 m a.s.l.". */
     aboveSeaLevel: string;
     /** Decimal separator for distances. */
@@ -32,9 +36,11 @@ export const STRINGS: Record<Locale, Strings> = {
         movingTime: 'moving time',
         time: 'time',
         elevation: 'elevation',
+        speed: 'speed',
+        maxSpeed: 'top speed',
         aboveSeaLevel: 'm a.s.l.',
         decimal: '.',
-        terrainCredit: 'terrain: AWS Terrain Tiles',
+        terrainCredit: 'terrain: © Mapterhorn',
         statusPlanning: 'Planning the camera path…',
         statusElevation: 'Loading the elevation model…',
         statusTiles: 'Loading map tiles…',
@@ -48,9 +54,11 @@ export const STRINGS: Record<Locale, Strings> = {
         movingTime: 'čas v pohybu',
         time: 'čas',
         elevation: 'výška',
+        speed: 'rychlost',
+        maxSpeed: 'max. rychlost',
         aboveSeaLevel: 'm n. m.',
         decimal: ',',
-        terrainCredit: 'terén: AWS Terrain Tiles',
+        terrainCredit: 'terén: © Mapterhorn',
         statusPlanning: 'Počítám dráhu kamery…',
         statusElevation: 'Načítám výškový model…',
         statusTiles: 'Načítám mapové dlaždice…',

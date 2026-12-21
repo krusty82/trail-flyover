@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Reihenfolge nicht aendern: 1. AGB-Hinweis  2. Einwilligungs-Voreinstellung  3. AdSense mit Google-CMP -->
+<script src="/consent.js"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('consent', 'default', {
+  'ad_storage': 'denied', 'ad_user_data': 'denied', 'ad_personalization': 'denied', 'analytics_storage': 'denied',
+  'wait_for_update': 500,
+  'region': ['AT','BE','BG','CH','CY','CZ','DE','DK','EE','ES','FI','FR','GB','GR','HR','HU','IE','IS','IT','LI','LT','LU','LV','MT','NL','NO','PL','PT','RO','SE','SI','SK']
+});
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3957568774109025" crossorigin="anonymous"></script>
+<title>3D Flyover of your GPX Track | OnlineTopoMap</title>
+<meta name="description" content="Create a smooth 3D fly-over of your GPS track on the OnlineTopoMap topographic map – free, in your browser, with MP4/WebM video export.">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" href="https://onlinetopomap.com/favicon-96.png">
+<!-- Site stylesheet: adjust the path if the flyover page does not live in the web root -->
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="dist/maplibre-gl.css">
+<style>
+  /* Only the flyover app itself. Header, map switch, burger and menu come from style.css. */
+  html, body { height:100%; }
+  body { display:flex; flex-direction:column; }
+  .site-header { flex:0 0 auto; }
+  .fx-app [hidden] { display:none !important; }
+
+  .fx-app { flex:1; min-height:0; display:grid; grid-template-columns:360px minmax(0,1fr); }
+  .fx-app aside { display:flex; flex-direction:column; min-height:0; background:var(--bg-soft); border-right:1px solid var(--line); font-size:15px; line-height:1.45; }
+  .fx-scroll { flex:1; min-height:0; overflow:auto; padding:24px 24px 28px; }
+  .fx-app h1 { font-size:1.6rem; line-height:1.15; margin:0 0 6px; }
+  .fx-app .sub { color:var(--ink-soft); font-size:.9rem; margin:0; text-wrap:balance; }
+  .fx-app h2 { font-family:var(--f-display); font-size:1.02rem; letter-spacing:0; margin:28px 0 10px; font-weight:700; color:var(--ink); }
+  .fx-app :focus-visible { outline:3px solid var(--ink); outline-offset:2px; }
+
+  /* Buttons */
+  .fx-app .seg { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; }
+  .fx-app .seg button, .fx-app .fb { background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:999px; padding:.55em .8em; min-height:44px;
+    cursor:pointer; font:inherit; font-weight:600; font-size:.88rem; transition:border-color .15s, background .15s, color .15s; }
+  .fx-app .seg button:hover:not(:disabled), .fx-app .fb:hover:not(:disabled) { border-color:var(--ink); }
+  .fx-app .seg button[aria-pressed="true"] { background:var(--ink); border-color:var(--ink); color:#fff; }
+  .fx-app .fb.primary { background:var(--lime); border-color:var(--lime); color:var(--lime-ink); }
+  .fx-app .fb.primary:hover:not(:disabled) { border-color:var(--lime-ink); }
+  .fx-app .fb.big { width:100%; min-height:54px; font-size:1.05rem; font-weight:700; }
+  .fx-app button:disabled { opacity:.45; cursor:default; }
+  .fx-app .textlink { background:none; border:0; padding:6px 0; font:inherit; font-size:.88rem; font-weight:600; color:var(--ink); text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
+
+  /* Track */
+  .fx-app .drop { display:flex; align-items:center; gap:14px; width:100%; text-align:left; background:#fff; color:var(--ink); border:1.5px dashed #b9bcb3; border-radius:var(--radius); padding:16px; cursor:pointer; font:inherit; transition:border-color .15s; }
+  .fx-app .drop:hover:not(:disabled) { border-color:var(--ink); border-style:solid; }
+  .fx-app .drop svg { flex:none; width:28px; height:28px; }
+  .fx-app .drop b { display:block; font-weight:700; }
+  .fx-app .drop small { color:var(--ink-soft); font-size:.85rem; }
+  .fx-app .track { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:0 12px; margin-top:8px; font-size:.88rem; color:var(--ink-soft); overflow-wrap:anywhere; }
+  .fx-app .track .textlink { white-space:nowrap; }
+
+  .fx-app .private { display:flex; align-items:center; gap:6px; margin:8px 0 0; font-size:.85rem; color:var(--ink-soft); }
+  .fx-app .private svg { width:15px; height:15px; flex:none; }
+  .fx-app .tip { margin:6px 0 0; font-size:.85rem; color:var(--ink-soft); }
+  .fx-app input[type=text] { width:100%; min-height:44px; background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:var(--radius-sm); padding:.5em .8em; font:inherit; font-size:16px; }
+  .fx-app input[type=text]:hover { border-color:var(--ink); }
+
+  /* Format */
+  .fx-app #aspect { gap:8px; }
+  .fx-app #aspect button { border-radius:var(--radius); padding:12px 6px 10px; display:flex; flex-direction:column; align-items:center; line-height:1.3; }
+  .fx-app #aspect .shape { height:36px; display:flex; align-items:center; margin-bottom:8px; }
+  .fx-app #aspect i { display:block; border:2px solid currentColor; border-radius:4px; }
+  .fx-app #aspect small { font-weight:500; font-size:.78rem; color:var(--ink-soft); }
+  .fx-app #aspect [aria-pressed="true"] small { color:#fff; }
+
+  /* More options */
+  .fx-more { margin-top:28px; border-top:1px solid var(--line); }
+  .fx-app summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:10px; }
+  .fx-app summary::-webkit-details-marker { display:none; }
+  .fx-app summary::after { content:""; width:8px; height:8px; margin:-4px 4px 0 auto; border:solid var(--ink); border-width:0 2px 2px 0; transform:rotate(45deg); transition:transform .15s; }
+  .fx-app details[open] > summary::after { transform:rotate(225deg); margin-top:4px; }
+  .fx-more > summary { padding:16px 0; min-height:44px; font-weight:700; }
+  .fx-more > summary small { display:block; font-weight:400; font-size:.85rem; color:var(--ink-soft); }
+  .fx-app .changed { background:var(--ink); color:#fff; font-size:.75rem; font-weight:600; border-radius:999px; padding:2px 9px; white-space:nowrap; }
+  .fx-app h3 { font-family:var(--f-display); font-size:.95rem; font-weight:700; margin:26px 0 10px; padding-top:18px; border-top:1px solid var(--line); }
+  .fx-app h3:first-of-type { margin-top:4px; padding-top:8px; border-top:0; }
+  .fx-app .row { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin:16px 0 6px; font-size:.88rem; font-weight:500; color:var(--ink); }
+  .fx-app .row b { font-weight:500; font-size:.85rem; color:var(--ink-soft); font-variant-numeric:tabular-nums; }
+  .fx-app select { width:100%; min-height:44px; background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:var(--radius-sm); padding:.5em .7em; font:inherit; font-size:.9rem; }
+  .fx-app input[type=range] { width:100%; accent-color:var(--ink); height:28px; margin:0; }
+  .fx-app .check { display:flex; gap:10px; align-items:center; min-height:44px; font-size:.9rem; color:var(--ink); cursor:pointer; }
+  .fx-app .check input { accent-color:var(--ink); width:18px; height:18px; flex:none; margin:0; }
+  .fx-app .hint { font-size:.8rem; color:var(--ink-soft); margin-top:4px; }
+  .fx-app .indent { padding-left:28px; }
+  .fx-app .indent .row { margin-top:4px; }
+  .fx-app .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+  .fx-app .grid2.labeled { margin-top:16px; }
+  .fx-app .grid2.labeled label { display:flex; flex-direction:column; gap:6px; font-size:.88rem; font-weight:500; }
+  .fx-app .tech { margin-top:24px; font-size:.85rem; color:var(--ink-soft); }
+  .fx-app .tech summary { min-height:44px; }
+  .fx-app .meta { font-size:.8rem; display:grid; grid-template-columns:auto 1fr; gap:4px 12px; }
+  .fx-app .credit { margin-top:28px; font-size:.75rem; color:var(--ink-soft); }
+  .fx-app .credit a { text-decoration:underline; }
+
+  /* Create video: always in view */
+  .fx-foot { flex:none; background:#fff; border-top:1px solid var(--line); padding:16px 24px calc(16px + env(safe-area-inset-bottom)); }
+  .fx-app .note { margin:8px 0 0; text-align:center; font-size:.82rem; color:var(--ink-soft); min-height:1.45em; }
+  .fx-app .error { margin:0 0 12px; padding:10px 12px; border-radius:var(--radius-sm); background:#FFEDE8; color:#7A2410; font-size:.88rem; overflow-wrap:anywhere; }
+  .fx-app .working { display:grid; grid-template-columns:1fr auto; gap:0 14px; align-items:center; }
+  .fx-app .working strong { font-size:.95rem; font-variant-numeric:tabular-nums; }
+  .fx-app .working .note { text-align:left; grid-column:1/-1; }
+  .fx-app .progress { grid-column:1/-1; height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin-top:10px; }
+  .fx-app .progress i { display:block; height:100%; width:0; background:var(--ink); transition:width .1s; }
+  .fx-app #downloads a { flex:1 0 100%; color:var(--ink); font-weight:600; font-size:.85rem; text-decoration:underline; text-underline-offset:3px; padding:6px 0; overflow-wrap:anywhere; }
+  .fx-app #downloads a:first-child { background:var(--ink); color:#fff; text-decoration:none; text-align:center; border-radius:27px; padding:15px 18px; font-size:.95rem; flex:1 1 0; min-width:0; }
+  .fx-app #downloads #shareVideo { flex:none; min-height:54px; padding:0 24px; font-size:.95rem; }
+  .fx-app #downloads:not(:empty) { margin-bottom:10px; }
+  .fx-app #downloads { display:flex; flex-wrap:wrap; gap:0 8px; max-height:30vh; overflow:auto; }
+
+  /* Map and player */
+  .fx-app main { display:grid; grid-template-rows:minmax(0,1fr) auto; min-width:0; min-height:0; }
+  .fx-stage { position:relative; margin:16px; min-height:0; border-radius:var(--radius); overflow:hidden; background:#e4e2d8; }
+  #stage { position:absolute; inset:0; }
+  .fx-app #bigPlay { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:84px; height:84px; padding:0; border:0; border-radius:50%; background:var(--lime); color:var(--lime-ink); cursor:pointer; box-shadow:0 6px 24px rgba(20,23,26,.28); z-index:5; display:grid; place-items:center; }
+  .fx-app #bigPlay svg { width:34px; height:34px; margin-left:5px; }
+  .fx-app #bigPlay:hover { background:#c9ee2a; }
+  .fx-app .pill { position:absolute; left:50%; top:16px; transform:translateX(-50%); z-index:5; background:var(--ink); color:#fff; font-size:.85rem; font-weight:500; padding:8px 16px; border-radius:999px; white-space:nowrap; pointer-events:none; }
+  .fx-app .dropping { position:absolute; inset:0; z-index:9; display:grid; place-items:center; background:rgba(214,250,59,.92); color:var(--lime-ink); font-family:var(--f-display); font-size:1.5rem; font-weight:700; pointer-events:none; }
+  .fx-app .bar { display:flex; gap:14px; align-items:center; padding:0 16px 16px; }
+  .fx-app .bar #play { min-width:112px; }
+  .fx-app .bar input[type=range] { flex:1; min-width:0; }
+  .fx-app .time { font-size:.85rem; font-variant-numeric:tabular-nums; color:var(--ink-soft); min-width:92px; text-align:right; }
+
+  /* Small screens: map on top, controls below, page scrolls, "Create video" stays at the bottom edge */
+  @media (max-width:860px) {
+    html, body { height:auto; min-height:100%; }
+    .fx-app { display:flex; flex-direction:column; }
+    .fx-app main { order:-1; height:46vh; height:46svh; min-height:300px; }
+    .fx-stage { margin:10px 12px; }
+    .fx-app .bar { padding:0 12px 10px; gap:10px; }
+    .fx-app .bar #play { min-width:100px; }
+    .fx-app .time { min-width:0; }
+    .fx-app aside { border-right:0; border-top:1px solid var(--line); }
+    .fx-scroll { overflow:visible; padding:20px 16px 24px; }
+    .ad-banner.fx-banner { position:sticky; bottom:0; z-index:21; }
+    .fx-foot { position:sticky; bottom:var(--fx-banner-h, 0px); z-index:20; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
+    .fx-app h1 { font-size:1.4rem; }
+    .fx-app h2 { margin-top:20px; }
+    .fx-scroll { padding-top:16px; }
+    .fx-app .fb.big { min-height:50px; }
+    .fx-app .note { margin-top:6px; }
+    .fx-app #bigPlay { width:68px; height:68px; }
+  }
+  @media (hover:none) { .fx-app .drop small { display:none; } }
+  /* Advertising: .ad-rail and .ad-banner come from style.css (same look as the map pages) */
+  .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 160px; }
+  @media (min-width:1700px) { .fx-app.has-rail { grid-template-columns:360px minmax(0,1fr) 300px; } }
+  .ad-banner.fx-banner { flex:none; }
+  .ad-banner.fx-banner[hidden] { display:none; }
+  @media (prefers-reduced-motion:reduce) { .fx-app * { transition:none !important; } }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="nav">
+    <a class="brand" href="https://onlinetopomap.com/home.html">
+      <img class="brand-icon" src="https://onlinetopomap.com/favicon-96.png" alt="">OnlineTopoMap
+    </a>
+
+    <nav class="map-switch" aria-label="Map styles">
+      <a class="ms-btn" href="https://onlinetopomap.com/index.html?style=topo" title="Topographic Map"><span class="ms-long">Topographic Map</span><span class="ms-short">Topo</span></a>
+      <a class="ms-btn" href="https://onlinetopomap.com/relief.html" title="Relief Map"><span class="ms-long">Relief Map</span><span class="ms-short">Relief</span></a>
+      <a class="ms-btn" href="https://onlinetopomap.com/3d.html" title="3D Map"><span class="ms-long">3D Map</span><span class="ms-short">3D</span></a>
+      <a class="ms-btn is-active" href="#" aria-current="page" title="3D Flyover"><span class="ms-long">Flyover</span><span class="ms-short">Flyover</span></a>
+    </nav>
+
+    <div class="nav-right">
+      <div class="share" id="share">
+        <button class="share-btn" type="button" id="shareBtn" aria-expanded="false" aria-haspopup="true">
+          <svg class="share-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/></svg>
+          <span class="share-label">Share</span>
+        </button>
+        <div class="share-menu" id="shareMenu" hidden>
+          <button class="share-item" type="button" data-net="native" hidden>Share…</button>
+          <button class="share-item" type="button" data-net="copy">Copy link</button>
+        </div>
+      </div>
+
+      <span class="social-links">
+        <a class="social-link" href="https://www.instagram.com/top_o_map/" title="OnlineTopoMap on Instagram"><img src="https://onlinetopomap.com/social-icons/instagram.png" alt="Instagram"></a>
+        <a class="social-link" href="https://www.facebook.com/profile.php?id=61597412302030" title="OnlineTopoMap on Facebook"><img src="https://onlinetopomap.com/social-icons/facebook.png" alt="Facebook"></a>
+        <a class="social-link" href="https://www.reddit.com/r/Top_O_Map/" title="OnlineTopoMap on Reddit"><img src="https://onlinetopomap.com/social-icons/reddit.svg" alt="Reddit"></a>
+      </span>
+
+      <span class="lang-switch">
+        <span class="lang-opt is-active" lang="en">EN</span>
+        <a class="lang-opt" lang="de" href="https://onlinetopomap.de/" title="Deutsche Version">DE</a>
+      </span>
+
+      <button class="burger" type="button" id="burger" aria-expanded="false" aria-controls="menu">
+        <span class="burger-label">Menu</span>
+        <span class="burger-icon" aria-hidden="true"><span></span><span></span></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="menu-overlay" id="menu" aria-hidden="true">
+  <div class="menu-overlay-inner">
+    <nav aria-label="Menu">
+      <ul class="menu-links">
+        <li><a href="https://onlinetopomap.com/index.html">Map <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/home.html">Home <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/regions-cities.html">Regions &amp; Cities <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/about-us.html">About us <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/faq.html">FAQ <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/support-us.html">Support us <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/contact-us.html">Contact us <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/legal-notice.html">Legal notice <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/privacy-policy.html">Privacy policy <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/disclaimer.html">Disclaimer <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/terms-and-conditions.html">Terms &amp; conditions <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/sources.html">Data sources <span class="arrow">→</span></a></li>
+        <li><a href="#" id="privacySettings">Privacy settings</a></li>
+      </ul>
+    </nav>
+    <div class="menu-meta">
+      <div class="menu-maps">
+        <div class="menu-maps-title">Map styles</div>
+        <a class="menu-map-link" href="https://onlinetopomap.com/index.html?style=topo">Topographic Map <span class="arrow">→</span></a>
+        <a class="menu-map-link" href="https://onlinetopomap.com/relief.html">Relief Map <span class="arrow">→</span></a>
+        <a class="menu-map-link" href="https://onlinetopomap.com/3d.html">3D Map <span class="arrow">→</span></a>
+      </div>
+      <span class="eyebrow">OnlineTopoMap</span>
+      <p>Worldwide, free, no sign-up. Choose the map style that suits your trip.</p>
+      <div class="menu-social">
+        <span class="menu-maps-title">Follow us</span>
+        <div class="menu-social-links">
+          <a class="menu-social-link" href="https://www.instagram.com/top_o_map/"><img src="https://onlinetopomap.com/social-icons/instagram.png" alt="">Instagram</a>
+          <a class="menu-social-link" href="https://www.facebook.com/profile.php?id=61597412302030"><img src="https://onlinetopomap.com/social-icons/facebook.png" alt="">Facebook</a>
+          <a class="menu-social-link" href="https://www.reddit.com/r/Top_O_Map/"><img src="https://onlinetopomap.com/social-icons/reddit.svg" alt="">Reddit</a>
+        </div>
+      </div>
+      <a class="contact-link" href="https://onlinetopomap.de/">Deutsche Version →</a>
+    </div>
+  </div>
+</div>
+
+<div class="fx-app" id="fx">
+  <aside>
+    <div class="fx-scroll">
+      <h1>3D Flyover</h1>
+      <p class="sub">Turn your GPX track into a 3D video. Free, no sign-up.</p>
+
+      <h2>1. Your track</h2>
+      <input type="file" id="gpx" accept=".gpx" hidden>
+      <button class="drop" id="openGpx" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+        <span><b>Open GPX file</b><small>or drop it anywhere on this page</small></span>
+      </button>
+      <p class="private"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Your GPX file stays on your device.</p>
+      <p class="tip">Tip: waypoints in your GPX file, such as a hut, a pass or a viewpoint, appear in the video as signs with their name.</p>
+      <div class="track">
+        <span><span id="exampleTag">Example: </span><span id="trackInfo">loading…</span></span>
+        <button class="textlink" id="backToExample" type="button" hidden>Back to the example</button>
+      </div>
+      <!-- Read by main.js. Make it visible again once there is more than one sample. -->
+      <select id="sample" hidden autocomplete="off"><option value="AlpedHuez.gpx" selected>Alpe d'Huez climb</option></select>
+
+      <div id="titleBox">
+        <label class="row" for="videoTitle">Title in the video</label>
+        <input type="text" id="videoTitle" maxlength="60" autocomplete="off" enterkeyhint="next">
+        <label class="row" for="videoSubtitle">Subtitle</label>
+        <input type="text" id="videoSubtitle" maxlength="80" autocomplete="off" enterkeyhint="done" placeholder="e.g. date, club, event">
+      </div>
+
+      <h2>2. Video format</h2>
+      <div class="seg" id="aspect">
+        <button type="button" data-v="story" aria-pressed="false"><span class="shape"><i style="width:20px;height:36px"></i></span>Story<small>9:16</small></button>
+        <button type="button" data-v="feed" aria-pressed="true"><span class="shape"><i style="width:27px;height:34px"></i></span>Feed<small>4:5</small></button>
+        <button type="button" data-v="wide" aria-pressed="false"><span class="shape"><i style="width:46px;height:26px"></i></span>Wide<small>16:9</small></button>
+      </div>
+
+      <details class="fx-more" id="more">
+        <summary><span>More options<small>Map, camera, labels, file types</small></span><span class="changed" id="changed" hidden></span></summary>
+
+        <h3>Map</h3>
+        <select id="basemap" aria-label="Basemap" autocomplete="off"></select>
+        <div class="hint" id="basemapHint"></div>
+        <div class="row">View</div>
+        <div class="seg" id="mode">
+          <button type="button" data-v="3d" aria-pressed="true">3D terrain</button>
+          <button type="button" data-v="2d" aria-pressed="false">2D map</button>
+        </div>
+        <label class="row" for="exaggeration">Terrain height <b id="exLabel">1.0×</b></label>
+        <input type="range" id="exaggeration" min="1" max="2.5" step="0.1" value="1" autocomplete="off">
+        <label class="check"><input type="checkbox" id="snow" autocomplete="off"> Winter landscape</label>
+        <div class="indent" id="snowBox" hidden>
+          <label class="row" for="snowline">Snow above <b id="snowlineLabel">1000 m a.s.l.</b></label>
+          <input type="range" id="snowline" min="0" max="3000" step="100" value="1000" autocomplete="off">
+        </div>
+        <label class="row" for="maxzoom">Map detail</label>
+        <select id="maxzoom" autocomplete="off">
+          <option value="0" selected>Automatic (recommended)</option>
+          <option value="16">Zoom 16, very sharp</option>
+          <option value="15">Zoom 15</option>
+          <option value="14">Zoom 14</option>
+          <option value="13">Zoom 13</option>
+          <option value="12">Zoom 12</option>
+          <option value="11">Zoom 11</option>
+          <option value="10">Zoom 10, coloured relief</option>
+        </select>
+        <div class="hint">Lower levels load faster but look softer up close.</div>
+        <label class="check"><input type="checkbox" id="oneLevel" checked autocomplete="off"> Even sharpness across the picture</label>
+        <div class="hint indent">Only in 3D. Loads more map tiles.</div>
+
+        <h3>Camera</h3>
+        <div class="seg" id="camera">
+          <button type="button" data-v="follow" aria-pressed="true">Follow track</button>
+          <button type="button" data-v="static" aria-pressed="false">Whole route</button>
+        </div>
+        <div class="row">Flight style</div>
+        <div class="seg" id="preset">
+          <button type="button" data-v="drone" aria-pressed="true">Drone</button>
+          <button type="button" data-v="low" aria-pressed="false">Low</button>
+          <button type="button" data-v="overview" aria-pressed="false">Overview</button>
+        </div>
+        <label class="row" for="duration">Video length <b id="durLabel">auto</b></label>
+        <input type="range" id="duration" min="0" max="180" step="1" value="0" autocomplete="off">
+        <div class="hint">Far left: chosen automatically to suit your track.</div>
+        <label class="row" for="lookFrom">Look from <b id="lookFromLabel">from behind</b></label>
+        <input type="range" id="lookFrom" min="-90" max="90" step="15" value="0" autocomplete="off">
+        <div class="grid2 labeled">
+          <label>Camera angle<select id="tilt" autocomplete="off">
+            <option value="auto" selected>Automatic</option><option value="steep">From above</option><option value="flat">Flatter</option>
+          </select></label>
+          <label>Distance<select id="distance" autocomplete="off">
+            <option value="0.7">Closer</option><option value="1" selected>Automatic</option><option value="1.4">Further away</option>
+          </select></label>
+        </div>
+        <div class="hint">The camera rises by itself where a mountain would hide the track. If it still does: look from the side or more from above.</div>
+        <div class="grid2 labeled">
+          <label>Intro<select id="intro" autocomplete="off">
+            <option value="" selected>Automatic</option><option value="0">None</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option>
+          </select></label>
+          <label>Outro<select id="outro" autocomplete="off">
+            <option value="" selected>Automatic</option><option value="0">None</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option>
+          </select></label>
+        </div>
+        <label class="row" for="endHold">Whole route at the end</label>
+        <select id="endHold" autocomplete="off">
+          <option value="0">No pause, the video ends</option><option value="1">1 s</option><option value="2" selected>2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option>
+        </select>
+        <div class="hint">Intro: from the overview down to the start. Outro: back up over the whole route, which then stays as long as set here.</div>
+
+        <h3>Shown in the video</h3>
+        <label class="check"><input type="checkbox" id="labels" checked autocomplete="off"> Names of towns and peaks</label>
+        <div class="indent" id="reachBox">
+          <label class="row" for="reach">Distance from track <b id="reachLabel">villages within 400 m</b></label>
+          <input type="range" id="reach" min="5" max="400" step="5" value="100" autocomplete="off">
+        </div>
+        <label class="check"><input type="checkbox" id="passes" checked autocomplete="off"> Mountain passes, with their height</label>
+        <label class="check"><input type="checkbox" id="sights" checked autocomplete="off"> Sights along the route</label>
+        <div class="hint indent">Castles, ruins, viewpoints, monuments and museums close to the track.</div>
+        <label class="check"><input type="checkbox" id="waypoints" checked autocomplete="off"> Waypoints from your GPX file</label>
+        <label class="check"><input type="checkbox" id="profile" checked autocomplete="off"> Elevation profile</label>
+        <label class="row" for="speed">Speed</label>
+        <select id="speed" autocomplete="off">
+          <option value="off" selected>Don't show</option>
+          <option value="current">Current speed</option>
+          <option value="max">Top speed (e.g. on descents)</option>
+        </select>
+        <label class="check"><input type="checkbox" id="speedSign" checked autocomplete="off"> Top speed as a sign on the map</label>
+        <div class="hint indent">At the fastest spot, from 20 km/h.</div>
+        <div class="hint" id="speedHint"></div>
+        <label class="check"><input type="checkbox" id="ghost" checked autocomplete="off"> Faint line for the route ahead</label>
+        <label class="check"><input type="checkbox" id="stops" autocomplete="off"> Photo stops (3 sample stops)</label>
+
+        <h3>Other file types</h3>
+        <div class="grid2">
+          <button class="fb" id="exportPng" type="button">Image (PNG)</button>
+          <button class="fb" id="exportWebm" type="button">Video (WebM)</button>
+        </div>
+        <button class="fb" id="prefetch" type="button" style="width:100%;margin-top:8px">Preload map for a smooth preview</button>
+
+        <details class="tech"><summary>Technical details</summary><div class="meta" id="meta"></div></details>
+        <button class="textlink" id="reset" type="button" hidden>Reset to standard settings</button>
+      </details>
+
+      <div class="credit">Map data: © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> contributors | Elevation data: <a href="https://top-o-map.de/quellen.html">Copernicus, Sonny</a> | 3D terrain: <a href="https://mapterhorn.com/attribution/">© Mapterhorn</a> | Names, passes and sights: <a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/">OpenMapTiles</a> | Style based on: © <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>) | Provided by: <a href="https://top-o-map.de">Top-O-Map</a><br>Flyover player based on <a href="https://github.com/zpracny/trail-flyover">Trail Flyover</a> (MIT)</div>
+    </div>
+
+    <div class="fx-foot">
+      <p class="error" id="error" role="alert" hidden></p>
+      <div id="downloads"></div>
+      <button class="fb primary" id="shareVideo" type="button" hidden>Share</button>
+      <div id="idleBox">
+        <button class="fb primary big" id="exportMp4" type="button">Create video</button>
+        <p class="note" id="videoNote"></p>
+      </div>
+      <div class="working" id="workBox" hidden>
+        <strong id="workText"></strong>
+        <button class="fb" id="cancel" type="button" disabled>Cancel</button>
+        <div class="progress"><i id="progress"></i></div>
+        <p class="note">Please keep this tab open until it is done.</p>
+      </div>
+      <div id="status" hidden></div>
+    </div>
+  </aside>
+  <main>
+    <div class="fx-stage" id="stageWrap">
+      <div id="stage"></div>
+      <button id="bigPlay" type="button" aria-label="Play preview" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.5v17a1 1 0 0 0 1.5.86l14-8.5a1 1 0 0 0 0-1.72l-14-8.5A1 1 0 0 0 6 3.5z"/></svg></button>
+      <div class="pill" id="loading">Loading map…</div>
+      <div class="dropping" id="dropping" hidden>Drop your GPX file</div>
+    </div>
+    <div class="bar">
+      <button class="fb" id="play" type="button">▶ Play</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Position in the video" autocomplete="off">
+      <span class="time" id="time">0.0 / 0.0 s</span>
+    </div>
+  </main>
+  <!-- Werbung breit: "Flyover - vertikal" -->
+  <div class="ad-rail ad-rail-end" id="adRail" role="complementary" aria-label="Advertisement" hidden></div>
+</div>
+<!-- Werbung schmal: "Flyover - waagrecht", Streifen am unteren Rand wie auf den Kartenseiten (Klassen aus style.css) -->
+<div class="ad-banner fx-banner" id="adBanner" role="complementary" aria-label="Advertisement" hidden></div>
+
+<script>
+  // Simple mode for the flyover. main.js is unchanged and keeps driving the same element ids;
+  // this script only translates its state (status text, busy, time) into the simpler interface.
+  (function () {
+    var $ = function (id) { return document.getElementById(id); };
+    var watch = function (id, fn, opt) { new MutationObserver(fn).observe($(id), opt || { childList: true, characterData: true, subtree: true }); };
+    var ownTrack = false, pendingFile = false, ready = false;
+
+    // ---- Busy, status, errors ----
+    function busy() { return !$('cancel').disabled; }
+    function friendly(msg) {
+      if (/neobsahuje trasu/.test(msg)) return 'This file contains no route. Please choose a GPX file with a recorded or planned track.';
+      if (/WebGL/i.test(msg)) return 'Your browser cannot show the 3D map (WebGL2 is missing). Please try an up-to-date Chrome, Edge, Firefox or Safari.';
+      return msg.replace(/^Error:\s*/, '');
+    }
+    function refresh() {
+      var msg = $('status').textContent, b = busy();
+      var isError = /^Error:|^The \?gpx=/.test(msg);
+      var preparing = /^(Preparing|Planning|Loading)/.test(msg);
+      var t = $('time').textContent.split('/'), total = parseFloat(t[1]) || 0;
+      ready = !preparing && total > 0;   // a planned flight has a length
+      $('idleBox').hidden = b; $('workBox').hidden = !b;
+      if (b && msg) $('workText').textContent = msg.replace('Rendering the video', 'Creating your video').replace('Rendering the image', 'Creating your image').replace('Preloading tiles', 'Preloading the map').replace(' %', '%');
+      var err = isError ? friendly(msg) : '';
+      if ($('error').textContent !== err) $('error').textContent = err;
+      $('error').hidden = !err;
+      $('loading').hidden = !preparing || b;
+      $('bigPlay').hidden = b || !ready || !total || parseFloat(t[0]) > 0 || /Pause/.test($('play').textContent);
+      $('videoNote').textContent = !ready ? '' : 'MP4, ' + Math.round(total) + ' seconds' +
+        (/could not be loaded/.test(msg) ? ', without place names' : '');
+      if (!b) $('exportMp4').disabled = !ready;
+      if (ready) count();   // the map list is filled by main.js only after this script ran
+    }
+    ['status', 'time', 'play'].forEach(function (id) { watch(id, refresh); });
+    watch('cancel', refresh, { attributes: true, attributeFilter: ['disabled'] });
+    $('bigPlay').onclick = function () { $('play').click(); $('play').focus({ preventScroll: true }); };
+
+    // ---- Track: own file, example, drag and drop ----
+    function showSource() { $('exampleTag').hidden = ownTrack; $('backToExample').hidden = !ownTrack; }
+    if (/[?&]gpx=/.test(location.search)) ownTrack = true;
+    showSource();
+    // main.js writes the track info only after a file was read successfully
+    watch('trackInfo', function () { if (pendingFile) { ownTrack = true; pendingFile = false; } showSource(); });
+    $('gpx').addEventListener('click', function () { this.value = ''; });   // the same file can be chosen again
+    $('gpx').addEventListener('change', function () { pendingFile = this.files.length > 0; });
+    $('backToExample').onclick = function () {
+      ownTrack = pendingFile = false;
+      $('sample').value = 'AlpedHuez.gpx';
+      $('sample').dispatchEvent(new Event('change'));
+    };
+    var depth = 0;
+    function hasFile(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0; }
+    addEventListener('dragenter', function (e) { if (hasFile(e)) { depth++; $('dropping').hidden = busy(); } });
+    addEventListener('dragleave', function (e) { if (hasFile(e) && --depth <= 0) { depth = 0; $('dropping').hidden = true; } });
+    addEventListener('dragover', function (e) { if (hasFile(e)) e.preventDefault(); });
+    addEventListener('drop', function (e) {
+      if (!hasFile(e)) return;
+      e.preventDefault(); depth = 0; $('dropping').hidden = true;
+      var f = e.dataTransfer.files[0];
+      if (!f || busy()) return;
+      if (!/\.gpx$/i.test(f.name)) { $('status').textContent = 'Error: Please use a GPX file (.gpx).'; return; }
+      var dt = new DataTransfer(); dt.items.add(f);
+      $('gpx').files = dt.files;
+      $('gpx').dispatchEvent(new Event('change'));
+    });
+
+    // ---- Finished files: short button text, and the system share sheet where it exists ----
+    var lastHref = '', shareFile = null;
+    new MutationObserver(function () {
+      var a = $('downloads').querySelector('a');
+      if (!a || a.href === lastHref) return;
+      lastHref = a.href; shareFile = null; $('shareVideo').hidden = true;
+      var before = $('downloads').querySelector('a[data-full]');   // older files show their full name again
+      if (before) { before.textContent = before.dataset.full; before.removeAttribute('data-full'); }
+      a.dataset.full = a.textContent;
+      a.textContent = '\u2B07 Download ' + (/\.png$/.test(a.download) ? 'image' : 'video') + (a.textContent.match(/ \([^()]*MB\)$/) || [''])[0];
+      a.insertAdjacentElement('afterend', $('shareVideo'));
+      if (!navigator.canShare) return;
+      fetch(a.href).then(function (r) { return r.blob(); }).then(function (blob) {
+        if (a.href !== lastHref) return;
+        var file = new File([blob], a.download, { type: blob.type.split(';')[0] });
+        if (navigator.canShare({ files: [file] })) { shareFile = file; $('shareVideo').hidden = false; }
+      }).catch(function () {});
+    }).observe($('downloads'), { childList: true });
+    $('shareVideo').onclick = function () {
+      if (shareFile) navigator.share({ files: [shareFile] }).catch(function (e) {
+        if (e.name !== 'AbortError') $('status').textContent = 'Error: Sharing did not work. Please download the file and share it from there.';
+      });
+    };
+
+    // ---- More options: what differs from the standard, and the way back ----
+    var SEG = { mode: '3d', camera: 'follow', preset: 'drone' };
+    var INPUTS = ['exaggeration', 'snow', 'snowline', 'oneLevel', 'duration', 'lookFrom', 'labels', 'reach', 'passes', 'sights', 'waypoints', 'profile', 'speedSign', 'ghost', 'stops'];
+    var SELECTS = { basemap: 'otm-2x', maxzoom: '0', tilt: 'auto', distance: '1', intro: '', outro: '', endHold: '2', speed: 'off' };
+    function differs() {
+      var list = [];
+      Object.keys(SEG).forEach(function (id) {
+        var std = $(id).querySelector('[data-v="' + SEG[id] + '"]');
+        if (std.getAttribute('aria-pressed') !== 'true') list.push(function () { std.click(); });
+      });
+      Object.keys(SELECTS).forEach(function (id) {
+        if ($(id).options.length && $(id).value !== SELECTS[id]) list.push(function () { $(id).value = SELECTS[id]; $(id).dispatchEvent(new Event('change')); });
+      });
+      INPUTS.forEach(function (id) {
+        var el = $(id), box = el.type === 'checkbox';
+        if (box ? el.checked === el.defaultChecked : el.value === el.defaultValue) return;
+        if ((id === 'snowline' && !$('snow').checked) || (id === 'reach' && !$('labels').checked)) return;   // has no effect right now
+        list.push(function () {
+          if (box) el.checked = el.defaultChecked; else el.value = el.defaultValue;
+          el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change'));
+        });
+      });
+      return list;
+    }
+    function count() {
+      var n = differs().length;
+      $('changed').textContent = n + ' changed'; $('changed').hidden = $('reset').hidden = !n;
+      $('reachBox').hidden = !$('labels').checked;
+    }
+    $('more').addEventListener('change', count);
+    $('more').addEventListener('click', function () { setTimeout(count, 0); });
+    $('reset').onclick = function () { differs().forEach(function (f) { f(); }); count(); $('more').querySelector('summary').focus(); };
+
+    // main.js uses the space bar for play/pause everywhere. On a focused control it should operate that control.
+    addEventListener('keydown', function (e) {
+      if (e.code === 'Space' && e.target.closest && e.target.closest('button, summary, select, a')) e.stopPropagation();
+    }, true);
+
+    // ---- Advertising (Google AdSense; consent via Google CMP and consent mode in <head>) ----
+    // One unit per page, chosen by the window size when the page opens, as on the map pages:
+    // from 1000 px the vertical unit in a column beside the video (.ad-rail), below that a strip at the
+    // bottom (.ad-banner: 320x50, from 768 px 728x90). Very flat windows (phone held sideways) get none.
+    (function () {
+      if (!matchMedia('(min-height:561px)').matches) return;
+      var wide = matchMedia('(min-width:1000px)').matches;
+      var host = $(wide ? 'adRail' : 'adBanner');
+      var ins = document.createElement('ins');
+      ins.className = 'adsbygoogle';
+      ins.setAttribute('data-ad-client', 'ca-pub-3957568774109025');
+      if (wide) {
+        ins.style.display = 'block';
+        ins.setAttribute('data-ad-slot', '6784048427');   // Flyover - vertikal
+        ins.setAttribute('data-ad-format', 'auto');
+        ins.setAttribute('data-full-width-responsive', 'true');
+      } else {
+        ins.className += ' ad-banner-unit';   // fixed size from style.css, as on the map pages
+        ins.setAttribute('data-ad-slot', '2710915355');   // Flyover - waagrecht
+      }
+      host.appendChild(ins);
+      host.hidden = false;
+      document.body.classList.add(wide ? 'fx-has-rail' : 'fx-has-banner');
+      if (wide) $('fx').classList.add('has-rail');
+      try { (window.adsbygoogle = window.adsbygoogle || []).push({}); } catch (e) {}
+      // On phones "Create video" sits right above the strip.
+      if (!wide && window.ResizeObserver) new ResizeObserver(function () {
+        document.body.style.setProperty('--fx-banner-h', host.offsetHeight + 'px');
+      }).observe(host);
+      // No ad (none to show, blocked, no consent): give the space back.
+      function collapse() { host.hidden = true; $('fx').classList.remove('has-rail'); document.body.classList.remove('fx-has-rail', 'fx-has-banner'); document.body.style.removeProperty('--fx-banner-h'); }
+      new MutationObserver(function () { if (ins.getAttribute('data-ad-status') === 'unfilled') collapse(); })
+        .observe(ins, { attributes: true, attributeFilter: ['data-ad-status'] });
+      // AdSense never got to the unit (script blocked or not loaded): no status at all after 8 s.
+      setTimeout(function () { if (!ins.getAttribute('data-adsbygoogle-status') || ins.getAttribute('data-ad-status') === 'unfilled') collapse(); }, 8000);
+    })();
+
+    refresh(); count();
+  })();
+</script>
+
+<script>
+  // Header height for the fullscreen menu (style.css expects --header-h to be measured live)
+  // Menu, share and privacy link live outside <aside>, so the export code never disables them.
+  (function () {
+    var body = document.body, header = document.querySelector('.site-header');
+    var burger = document.getElementById('burger'), menu = document.getElementById('menu');
+
+    function measure() { document.documentElement.style.setProperty('--header-h', header.offsetHeight + 'px'); }
+    measure(); addEventListener('resize', measure);
+
+    function setMenu(open) {
+      body.classList.toggle('menu-open', open);
+      menu.setAttribute('aria-hidden', String(!open));
+      burger.setAttribute('aria-expanded', String(open));
+    }
+    burger.addEventListener('click', function () { setMenu(!body.classList.contains('menu-open')); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { setMenu(false); setShare(false); } });
+
+    // Share menu
+    var share = document.getElementById('share'), shareBtn = document.getElementById('shareBtn'), shareMenu = document.getElementById('shareMenu');
+    var url = location.href.split('#')[0];
+    function setShare(open) {
+      shareMenu.hidden = !open; share.classList.toggle('is-open', open); shareBtn.setAttribute('aria-expanded', String(open));
+    }
+    var nativeItem = shareMenu.querySelector('[data-net="native"]');
+    if (navigator.share) nativeItem.hidden = false;
+    shareBtn.addEventListener('click', function (e) { e.stopPropagation(); setShare(shareMenu.hidden); });
+    document.addEventListener('click', function (e) { if (!share.contains(e.target)) setShare(false); });
+    nativeItem.addEventListener('click', function () { navigator.share({ title: document.title, url: url }).catch(function () {}); setShare(false); });
+    shareMenu.querySelector('[data-net="copy"]').addEventListener('click', function () {
+      var item = this, old = item.textContent;
+      (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(function () {
+        item.textContent = 'Link copied'; item.classList.add('is-done');
+        setTimeout(function () { item.textContent = old; item.classList.remove('is-done'); setShare(false); }, 1200);
+      }).catch(function () { prompt('Link', url); });
+    });
+
+    // "Privacy settings": opens the settings of consent.js
+    document.getElementById('privacySettings').addEventListener('click', function (e) {
+      e.preventDefault(); setMenu(false);
+      if (typeof window.openPrivacySettings === 'function') window.openPrivacySettings();
+    });
+  })();
+</script>
+<script type="module" src="dist/main.js"></script>
+</body>
+</html>

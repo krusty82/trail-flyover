@@ -37,6 +37,8 @@ export interface HudFrame {
     profile: ElevationProfile | null;
     /** True when the player was asked for the built-in elevation profile (`elevationProfile: true`). */
     showProfile: boolean;
+    /** Speed cell of the built-in panel (`speed` player option): current speed, top speed so far, or none. */
+    showSpeed?: 'current' | 'max' | null;
     /** Texts of the built-in panel in the player's language. */
     strings: Strings;
 }
@@ -53,6 +55,12 @@ export interface FlyoverLabel {
     color?: string;
     /** Short text or emoji drawn in front of the name, e.g. "▲" for a summit. */
     icon?: string;
+    /**
+     * Distance along the track (m, as `FlightPlan.distanceAt`) where the label belongs, e.g. a spot
+     * of the ride such as its top speed. Without it, the first time the trail comes close counts —
+     * wrong for a spot on the way back of an out-and-back.
+     */
+    along?: number;
 }
 
 /** Label enriched with its position along the track (set by the player). */
@@ -73,7 +81,7 @@ export interface PlacedLabel extends FlyoverLabel {
 /** Label text size (px) at 1080 px output width. */
 const LABEL_FONT = 32;
 
-const KIND_PRIORITY: Record<string, number> = { city: 5, town: 4, waypoint: 4, peak: 3, village: 3, hamlet: 1, locality: 1 };
+const KIND_PRIORITY: Record<string, number> = { city: 5, speed: 5, town: 4, waypoint: 4, pass: 4, peak: 3, village: 3, sight: 2, hamlet: 1, locality: 1 };
 
 /** How close (m) the track must come to a place for its name to be shown: one number, or per `kind`. */
 export type LabelReach = number | Record<string, number>;
@@ -85,7 +93,7 @@ export type LabelReach = number | Record<string, number>;
  * for the user's own points.
  */
 export const LABEL_REACH: Record<string, number> = {
-    city: 2000, town: 1000, village: 400, hamlet: 250, locality: 250, peak: 250, waypoint: 1500, default: 400,
+    city: 2000, town: 1000, village: 400, hamlet: 250, locality: 250, peak: 250, waypoint: 1500, pass: 200, sight: 200, speed: 100, default: 400,
 };
 
 function reachOf(reach: LabelReach | undefined, kind: string | undefined): number {
@@ -127,6 +135,13 @@ export function placeLabelsOnTrack(
         if (!Number.isFinite(l.lon) || !Number.isFinite(l.lat) || !l.name) continue;
         const kx = 111320 * Math.cos((l.lat * Math.PI) / 180);
         const dist = (i: number) => Math.hypot((lon[i] - l.lon) * kx, (lat[i] - l.lat) * 111320);
+        if (Number.isFinite(l.along)) {
+            // A spot of the ride itself: exactly there, however often the track passes the place.
+            let at = 0;
+            while (at < n - 1 && s[at] < (l.along as number)) at++;
+            out.push({ ...l, s: s[at], offTrack: dist(at) });
+            continue;
+        }
         const maxOff = reachOf(reach, l.kind);
         let best = Infinity;
         for (let i = 0; i < n; i += stride) best = Math.min(best, dist(i));
@@ -535,7 +550,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
 
     // Soft vignettes for legibility
     let g = ctx.createLinearGradient(0, 0, 0, H * 0.2);
-    g.addColorStop(0, 'rgba(0,0,0,0.45)');
+    g.addColorStop(0, 'rgba(0,0,0,0.4)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H * 0.2);
@@ -544,7 +559,7 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
     const shade = profileOn ? 0.68 : 0.78;
     g = ctx.createLinearGradient(0, H * shade, 0, H);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, 'rgba(0,0,0,0.55)');
+    g.addColorStop(1, 'rgba(0,0,0,0.35)');
     ctx.fillStyle = g;
     ctx.fillRect(0, H * shade, W, H * (1 - shade));
 
@@ -565,6 +580,11 @@ export function drawDefaultHud(ctx: CanvasRenderingContext2D, f: HudFrame) {
         [`${Math.round(f.stats.ascent)} m`, t.ascent],
     ];
     // Moving time (stops left out) is what sport apps show; fall back to the recorded time.
+    // Speed needs times in the GPX; "max" grows along the track, so the top speed shows up on the descent.
+    const speed = f.showSpeed === 'max' ? f.stats.maxSpeed : f.showSpeed === 'current' ? f.stats.speed : null;
+    if (speed !== null && speed !== undefined) {
+        cells.push([`${Math.round(speed * 3.6)} km/h`, (f.showSpeed === 'max' ? t.maxSpeed : t.speed) ?? (f.showSpeed === 'max' ? 'top speed' : 'speed')]);
+    }
     if (f.stats.moving !== null) cells.push([formatDuration(f.stats.moving), t.movingTime]);
     else if (f.stats.elapsed !== null) cells.push([formatDuration(f.stats.elapsed), t.time]);
     else if (Number.isFinite(f.stats.elevation)) cells.push([`${Math.round(f.stats.elevation)} ${t.aboveSeaLevel}`, t.elevation]);

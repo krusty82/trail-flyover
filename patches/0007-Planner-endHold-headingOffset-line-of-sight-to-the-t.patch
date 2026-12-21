@@ -1,0 +1,389 @@
+From 7f215646a9aef7dcec2089f7b310960f308ffdc5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 19:09:46 +0100
+Subject: [PATCH 7/9] Planner: endHold, headingOffset, line of sight to the
+ trail tip, top speed spot; places: passes and sights
+
+---
+ src/core/flightPlan.ts  | 81 ++++++++++++++++++++++++++++++++++-------
+ src/extras/places.ts    | 39 ++++++++++++++++++--
+ src/hud/hud.ts          |  4 +-
+ test/flightPlan.test.ts | 57 +++++++++++++++++++++++++++++
+ test/places.test.ts     | 41 +++++++++++++++++++++
+ 5 files changed, 202 insertions(+), 20 deletions(-)
+
+diff --git a/src/core/flightPlan.ts b/src/core/flightPlan.ts
+index e4ebb52..cbace49 100644
+--- a/src/core/flightPlan.ts
++++ b/src/core/flightPlan.ts
+@@ -93,6 +93,13 @@ export interface FlightOptions {
+     outro?: number;
+     /** Degrees the camera orbits during the outro. */
+     outroOrbit?: number;
++    /** Seconds the whole route stays on screen after the outro, before the video ends. Default 0. */
++    endHold?: number;
++    /**
++     * Turns the following camera around the trail tip (degrees): 0 = from behind, 90 = from the
++     * right of the direction of travel, -90 = from the left. For a view past a hill. Default 0.
++     */
++    headingOffset?: number;
+     /** Keep north up (no rotation) — typical for 2D maps. */
+     northUp?: boolean;
+     /** Internal sample rate of the precomputed camera path. */
+@@ -209,12 +216,26 @@ export interface TrackStats {
+     maxSpeed: number | null;
+ }
+ 
++/** Where the track is fastest (filtered as `TrackStats.speed`), e.g. for a sign at that spot. */
++export interface TopSpeed {
++    /** m/s */
++    speed: number;
++    lon: number;
++    lat: number;
++    /** Distance along the track (m). */
++    s: number;
++}
++
+ export interface FlightPlan {
+     duration: number;
+     /** Geodesic track length in metres (sum over the original points, GPS glitches removed). */
+     length: number;
++    /** Fastest spot of the track, or null without times. */
++    topSpeed: TopSpeed | null;
+     meta: {
+         camera: 'follow' | 'static';
++        /** Seconds the whole route stays on screen at the end (`endHold`). */
++        endHold: number;
+         /** Seconds the trail is moving: `duration` minus intro, outro and stops. */
+         moving: number;
+         preset: PresetId;
+@@ -332,8 +353,22 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+     }
+     const timeFilled = rawTime ? fillGaps(rs.time) : null;
+     const speedAt = rawSpeed ? rs.extra[2] : null;
++    // The top speed from the recorded points (resampling would shave off the peak); the running
++    // maximum reaches exactly this value where the track passes that point, so panel and sign agree.
++    let top: TopSpeed | null = null;
++    if (rawSpeed) {
++        let k = 0;
++        for (let i = 1; i < rawSpeed.length; i++) if (rawSpeed[i] > rawSpeed[k]) k = i;
++        if (rawSpeed[k] > 0) top = { speed: rawSpeed[k], lon: pts[k].lon, lat: pts[k].lat, s: rawDist[k] };
++    }
+     const speedMax = speedAt ? new Float64Array(n) : null;
+-    if (speedAt && speedMax) for (let i = 0; i < n; i++) speedMax[i] = Math.max(i ? speedMax[i - 1] : 0, speedAt[i]);
++    if (speedAt && speedMax) {
++        const rawAt = rs.extra[0];
++        for (let i = 0; i < n; i++) {
++            const reached = top && rawAt[i] >= top.s ? top.speed : 0;
++            speedMax[i] = Math.max(i ? speedMax[i - 1] : 0, speedAt[i], reached);
++        }
++    }
+ 
+     // --- Timing & camera parameters -----------------------------------------
+     const lengthKm = geoCum[n - 1] / 1000;
+@@ -462,8 +497,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+         ? tipLead(opts.tipPosition, opts.margins, pitch, range, fov)
+         : headingLead;
+ 
+-    /** Total video length: the flight plus the time spent standing at stops. */
+-    const duration = flightDuration + holdTotal;
++    /** Seconds the whole route stays after the outro. */
++    const endHold = Math.max(0, Number.isFinite(opts.endHold) ? (opts.endHold as number) : 0);
++    /** Total video length: the flight, the time spent standing at stops, and the final hold. */
++    const duration = flightDuration + holdTotal + endHold;
+     /** The follow phase on the clock: moving legs and stops, in order. */
+     const followSpan = follow + holdTotal;
+     interface Segment { t0: number; T: number; s0: number; len: number; v: number; r: number; hold: number }
+@@ -570,9 +607,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+     const northShift = northUp && lead !== headingLead ? lead : 0;
+     // Unequal side margins: aim beside the tip so it appears in the middle of the free band.
+     const sideShift = -freeCentreX * range * Math.tan(fov / 2) * aspect;
++    const headingOffset = clamp(Number.isFinite(opts.headingOffset) ? (opts.headingOffset as number) : 0, -180, 180);
+     const followPose = (s: number): PoseParams => {
+         const fi = idx(s + alongLead);
+-        const hh = northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5));
++        const hh = northUp ? 0 : sampleAt(heading, idx(s + headingLead * 0.5)) + headingOffset;
+         return {
+             x: sampleAt(tx, fi) + sideShift * Math.cos(hh * DEG),
+             y: sampleAt(ty, fi) + northShift - sideShift * Math.sin(hh * DEG),
+@@ -722,7 +760,7 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+             pose = followPose(s);
+             sAt[j] = s;
+         } else {
+-            pose = outroFlight(smootherstep((t - intro - followSpan) / outro));
++            pose = outroFlight(smootherstep(Math.min(1, (t - intro - followSpan) / outro)));
+             sAt[j] = L;
+         }
+         px[j] = pose.x; py[j] = pose.y; pz[j] = pose.z;
+@@ -791,19 +829,33 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+         cz[j] = pz[j] + pr[j] * Math.cos(p);
+     }
+ 
+-    // Terrain clearance: lift the camera where it (or its line of sight) would hit a hill.
++    // Terrain clearance: lift the camera where it, or its line of sight, would hit a hill. Two lines
++    // count: to the point the camera looks at, and to the trail tip itself — a ridge just before the
++    // tip hides the trail even when the view of the target is free. Close to the end of a line the
++    // needed lift grows as 1 / (1 − f), so the checks stop at 80 % and the lift is capped.
+     if (terrain) {
+         const lift = new Float64Array(S);
++        const F = [0, 0.15, 0.3, 0.45, 0.6, 0.7, 0.8];
++        const F_TIP = [...F, 0.86, 0.91];
+         for (let j = 0; j < S; j++) {
+             const clearance = Math.max(80, 0.06 * pr[j]);
++            const fi = clamp(sAt[j] / step, 0, n - 1);
++            const ends: Array<[number, number, number]> = [
++                [px[j], py[j], pz[j]],
++                [sampleAt(rs.x, fi), sampleAt(rs.y, fi), sampleAt(groundTrack, fi) * exag],
++            ];
+             let need = 0;
+-            for (const f of [0, 0.2, 0.4, 0.6]) {
+-                const x = lerp(cx[j], px[j], f), y = lerp(cy[j], py[j], f);
+-                const [lon, lat] = proj.toLonLat(x, y);
+-                const g = terrain(lon, lat);
+-                if (!Number.isFinite(g)) continue;
+-                const lineZ = lerp(cz[j], pz[j], f);
+-                need = Math.max(need, (g * exag + clearance * (1 - f) - lineZ) / (1 - f));
++            for (let e = 0; e < ends.length; e++) {
++                const [ex, ey, ez] = ends[e];
++                // Towards the tip also close to it: a wall right beside the trail hides it there.
++                for (const f of e === 1 ? F_TIP : F) {
++                    const x = lerp(cx[j], ex, f), y = lerp(cy[j], ey, f);
++                    const [lon, lat] = proj.toLonLat(x, y);
++                    const g = terrain(lon, lat);
++                    if (!Number.isFinite(g)) continue;
++                    const lineZ = lerp(cz[j], ez, f);
++                    need = Math.max(need, (g * exag + clearance * (1 - f) - lineZ) / (1 - f));
++                }
+             }
+             lift[j] = need;
+         }
+@@ -863,9 +915,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+     return {
+         duration,
+         length: rawDist[pts.length - 1],
++        topSpeed: top,
+         meta: {
+             camera: isStatic ? 'static' : 'follow', moving: follow, preset: presetId, pitch,
+-            range: staticPose ? staticPose.range : range, followSpeed: v, intro, outro, step, exaggeration: exag,
++            range: staticPose ? staticPose.range : range, followSpeed: v, intro, outro, endHold, step, exaggeration: exag,
+         },
+         track: { lon: trackLon, lat: trackLat, ele: displayEle, s: trackS },
+         poseAt(t) {
+diff --git a/src/extras/places.ts b/src/extras/places.ts
+index 81bcab8..0d75d93 100644
+--- a/src/extras/places.ts
++++ b/src/extras/places.ts
+@@ -139,6 +139,19 @@ export interface VectorPlaceLabelOptions {
+     kinds?: string[];
+     /** Include peaks (and volcanoes). Default true. */
+     peaks?: boolean;
++    /**
++     * Include mountain passes (OpenMapTiles `saddle`) as kind `pass`, the height in the name
++     * ("Col du Galibier 2642 m"). At zoom 12 tiles keep only the most important ones next to peaks;
++     * zoom 14 has all. Default false.
++     */
++    passes?: boolean;
++    /**
++     * Include named sights from the `poi` layer as kind `sight`: castles and ruins, attractions and
++     * viewpoints, monuments and museums. Tiles carry them from zoom 14 only. Default false.
++     */
++    sights?: boolean;
++    /** Lowest zoom a long track may step down to before giving up. Default 10 (14 for `sights`). */
++    minZoom?: number;
+     /**
+      * Preferred language of names, e.g. "en" reads `name:en` and falls back to the local name.
+      * Default: local names (`name`), as on the ground.
+@@ -170,6 +183,8 @@ export class PlaceLabelsError extends Error {
+ 
+ const DEFAULT_KINDS = ['city', 'town', 'village', 'hamlet'];
+ const PEAK_CLASSES = new Set(['peak', 'volcano']);
++/** OpenMapTiles poi `class` / `subclass` values that make a sight. */
++const SIGHT_SUBCLASSES = new Set(['castle', 'ruins', 'attraction', 'viewpoint', 'monument', 'museum']);
+ const tileJsonCache = new Map<string, Promise<string>>();
+ 
+ async function tileTemplate(o: VectorPlaceLabelOptions): Promise<string> {
+@@ -234,8 +249,9 @@ export async function fetchVectorPlaceLabels(points: TrackPoint[], o: VectorPlac
+     const maxOff = o.maxOffTrack ?? 2000;
+     const maxTiles = o.maxTiles ?? 200;
+     let z = Math.max(0, Math.min(14, Math.round(o.zoom ?? 12)));
++    const minZoom = Math.min(z, o.minZoom ?? (o.sights ? 14 : 10));
+     let tiles = tilesAlongTrack(points, z, maxOff);
+-    while (tiles.size > maxTiles && z > 10) tiles = tilesAlongTrack(points, --z, maxOff);
++    while (tiles.size > maxTiles && z > minZoom) tiles = tilesAlongTrack(points, --z, maxOff);
+     if (tiles.size > maxTiles) throw new Error(`Track needs ${tiles.size} tiles even at zoom ${z} (maxTiles ${maxTiles})`);
+ 
+     const template = await tileTemplate(o);
+@@ -244,7 +260,11 @@ export async function fetchVectorPlaceLabels(points: TrackPoint[], o: VectorPlac
+     }
+     const kinds = new Set(o.kinds ?? DEFAULT_KINDS);
+     const peaks = o.peaks !== false;
+-    const layers = peaks ? ['place', 'mountain_peak'] : ['place'];
++    const passes = o.passes === true;
++    const sights = o.sights === true;
++    const layers = ['place'];
++    if (peaks || passes) layers.push('mountain_peak');
++    if (sights) layers.push('poi');
+     const nameKey = o.language ? `name:${o.language}` : null;
+     const near = nearTrack(points, maxOff);
+     const n = 2 ** z;
+@@ -280,8 +300,19 @@ export async function fetchVectorPlaceLabels(points: TrackPoint[], o: VectorPlac
+                     add(toLabel(p, kind));
+                 }
+                 for (const p of data.get('mountain_peak') ?? []) {
+-                    if (!PEAK_CLASSES.has(String(p.props.class ?? 'peak'))) continue;
+-                    add(toLabel(p, 'peak'));
++                    const cls = String(p.props.class ?? 'peak');
++                    if (peaks && PEAK_CLASSES.has(cls)) add(toLabel(p, 'peak'));
++                    else if (passes && cls === 'saddle') {
++                        const label = toLabel(p, 'pass');
++                        const ele = Number(p.props.ele);
++                        // Height in the name, as on the sign at the top of the pass.
++                        if (label.name && Number.isFinite(ele) && ele > 0) label.name = `${label.name} ${Math.round(ele)} m`;
++                        add(label);
++                    }
++                }
++                for (const p of data.get('poi') ?? []) {
++                    const sub = String(p.props.subclass ?? p.props.class ?? '');
++                    if (SIGHT_SUBCLASSES.has(sub) || SIGHT_SUBCLASSES.has(String(p.props.class ?? ''))) add(toLabel(p, 'sight'));
+                 }
+                 return;
+             } catch (err) {
+diff --git a/src/hud/hud.ts b/src/hud/hud.ts
+index f0b5ffe..41b96fb 100644
+--- a/src/hud/hud.ts
++++ b/src/hud/hud.ts
+@@ -75,7 +75,7 @@ export interface PlacedLabel extends FlyoverLabel {
+ /** Label text size (px) at 1080 px output width. */
+ const LABEL_FONT = 32;
+ 
+-const KIND_PRIORITY: Record<string, number> = { city: 5, town: 4, waypoint: 4, peak: 3, village: 3, hamlet: 1, locality: 1 };
++const KIND_PRIORITY: Record<string, number> = { city: 5, speed: 5, town: 4, waypoint: 4, pass: 4, peak: 3, village: 3, sight: 2, hamlet: 1, locality: 1 };
+ 
+ /** How close (m) the track must come to a place for its name to be shown: one number, or per `kind`. */
+ export type LabelReach = number | Record<string, number>;
+@@ -87,7 +87,7 @@ export type LabelReach = number | Record<string, number>;
+  * for the user's own points.
+  */
+ export const LABEL_REACH: Record<string, number> = {
+-    city: 2000, town: 1000, village: 400, hamlet: 250, locality: 250, peak: 250, waypoint: 1500, default: 400,
++    city: 2000, town: 1000, village: 400, hamlet: 250, locality: 250, peak: 250, waypoint: 1500, pass: 200, sight: 200, speed: 100, default: 400,
+ };
+ 
+ function reachOf(reach: LabelReach | undefined, kind: string | undefined): number {
+diff --git a/test/flightPlan.test.ts b/test/flightPlan.test.ts
+index b4bb066..7a22307 100644
+--- a/test/flightPlan.test.ts
++++ b/test/flightPlan.test.ts
+@@ -237,3 +237,60 @@ test('margins.right: overviews and the follow camera keep clear of a stats colum
+         assert.ok(Math.abs(mean - centre) < 0.12, `${preset}: mean tip x ${mean.toFixed(2)}, want ${centre.toFixed(2)}`);
+     }
+ });
++
++test('endHold: the whole route stays on screen at the end, the video gets longer by it', () => {
++    const pts = Array.from({ length: 300 }, (_, i) => ({ lon: 14 + i * 0.0005, lat: 49 + Math.sin(i / 40) * 0.002, ele: 500 }));
++    const a = buildFlightPlan(pts, { duration: 20 });
++    const b = buildFlightPlan(pts, { duration: 20, endHold: 3 });
++    assert.ok(Math.abs(b.duration - a.duration - 3) < 1e-6);
++    assert.equal(b.meta.endHold, 3);
++    // The camera comes to rest smoothly at the start of the hold, then stands still.
++    const m = (p: ReturnType<typeof b.poseAt>, q: ReturnType<typeof b.poseAt>) =>
++        Math.hypot((p.camera.lon - q.camera.lon) * 73000, (p.camera.lat - q.camera.lat) * 111000, p.camera.alt - q.camera.alt);
++    assert.ok(m(b.poseAt(b.duration - 2), b.poseAt(b.duration)) < 1, 'still for the last 2 s');
++    assert.ok(m(b.poseAt(b.duration - 3.2), b.poseAt(b.duration)) > m(b.poseAt(b.duration - 2), b.poseAt(b.duration)), 'moving before');
++    assert.equal(b.distanceAt(b.duration - 2), b.distanceAt(b.duration), 'trail complete');
++});
++
++test('headingOffset: the camera looks at the trail from the side', () => {
++    const pts = Array.from({ length: 300 }, (_, i) => ({ lon: 14 + i * 0.0005, lat: 49, ele: 500 })); // due east
++    const mid = (o: number) => { const p = buildFlightPlan(pts, { duration: 20, headingOffset: o }); return p.poseAt(10).bearing; };
++    const behind = mid(0), right = mid(90);
++    const diff = ((right - behind + 540) % 360) - 180;
++    assert.ok(Math.abs(diff - 90) < 3, `turned by ${diff}°`);
++});
++
++test('terrain clearance: the trail tip stays in sight in a winding gorge', () => {
++    // Walls 900 m high about 600 m either side of a winding valley floor at 400 m.
++    const LAT = 46, LON = 7, D = Math.PI / 180, R = 6371000;
++    const mx = 1 / (R * D * Math.cos(LAT * D)), my = 1 / (R * D);
++    const path = (u: number): [number, number] => [u * 8000, Math.sin(u * Math.PI * 5) * 900];
++    const walls: Array<[number, number]> = [];
++    for (let k = 0; k <= 80; k++) { const [x, y] = path(k / 80); walls.push([x, y - 600], [x, y + 600]); }
++    const terrain = (lon: number, lat: number) => {
++        const x = (lon - LON) / mx, y = (lat - LAT) / my;
++        let h = 0;
++        for (const [wx, wy] of walls) h = Math.max(h, 900 * Math.exp(-((x - wx) ** 2 + (y - wy) ** 2) / 280 ** 2));
++        return 400 + h;
++    };
++    const pts = Array.from({ length: 600 }, (_, i) => { const [x, y] = path(i / 599); return { lon: LON + x * mx, lat: LAT + y * my, ele: 400 }; });
++    const cum = [0];
++    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot((pts[i].lon - pts[i - 1].lon) / mx, (pts[i].lat - pts[i - 1].lat) / my));
++    for (const preset of ['drone', 'low'] as const) {
++        const plan = buildFlightPlan(pts, { duration: 30, terrain, preset, aspect: 9 / 16 });
++        let hidden = 0, total = 0;
++        for (let t = plan.meta.intro; t <= plan.duration - plan.meta.outro; t += 1 / 10) {
++            const p = plan.poseAt(t), s = plan.distanceAt(t);
++            const tip = pts[Math.max(0, cum.findIndex(c => c >= s))];
++            const tz = terrain(tip.lon, tip.lat) + 2;
++            let blocked = false;
++            for (let k = 1; k < 40 && !blocked; k++) {
++                const f = k / 40;
++                blocked = terrain(p.camera.lon + (tip.lon - p.camera.lon) * f, p.camera.lat + (tip.lat - p.camera.lat) * f) > p.camera.alt + (tz - p.camera.alt) * f + 1;
++            }
++            total++;
++            if (blocked) hidden++;
++        }
++        assert.ok(hidden / total < 0.05, `${preset}: tip hidden in ${((100 * hidden) / total).toFixed(1)} % of the frames`);
++    }
++});
+diff --git a/test/places.test.ts b/test/places.test.ts
+index 665545a..d23a0ca 100644
+--- a/test/places.test.ts
++++ b/test/places.test.ts
+@@ -208,3 +208,44 @@ test('fetchPlaceLabels: vector tiles by default, Overpass on request', async ()
+     const op = await fetchPlaceLabels(track, { source: 'overpass', endpoints: ['https://overpass.test/api'] });
+     assert.deepEqual(op.map(l => l.name), ['Blatná']);
+ });
++
++test('fetchVectorPlaceLabels: passes with their height and sights, only when asked for', async () => {
++    const Z14 = 14, N14 = 2 ** Z14;
++    const xy14 = (lon: number, lat: number) => {
++        const x = ((lon + 180) / 360) * N14, r = (lat * Math.PI) / 180;
++        const y = ((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2) * N14;
++        return { tx: Math.floor(x), ty: Math.floor(y), fx: x - Math.floor(x), fy: y - Math.floor(y) };
++    };
++    const at = xy14(13.88, 49.4247);
++    stubFetch(url => {
++        const [, z, x, y] = url.match(/\/(\d+)\/(\d+)\/(\d+)\.pbf$/)!.map(Number);
++        if (z !== 14 || x !== at.tx || y !== at.ty) return new Response(null, { status: 204 });
++        return new Response(tile(
++            layer('mountain_peak', [
++                { x: at.fx, y: at.fy, props: { name: 'Sedlo', class: 'saddle', ele: 2642 } },
++                { x: at.fx, y: at.fy, props: { name: 'Vrch', class: 'peak', ele: 520 } },
++            ]),
++            layer('poi', [
++                { x: at.fx, y: at.fy, props: { name: 'Hrad', class: 'castle', subclass: 'castle' } },
++                { x: at.fx, y: at.fy, props: { name: 'Vyhlídka', class: 'attraction', subclass: 'viewpoint' } },
++                { x: at.fx, y: at.fy, props: { name: 'Pekárna', class: 'shop', subclass: 'bakery' } },
++                { x: at.fx, y: at.fy, props: { class: 'attraction', subclass: 'viewpoint' } }, // no name
++            ]),
++        ));
++    });
++    const got = await fetchVectorPlaceLabels(track, { tiles: TEMPLATE, zoom: 14, kinds: [], peaks: false, passes: true, sights: true, maxOffTrack: 300 });
++    const byKind = (k: string) => got.filter(l => l.kind === k).map(l => l.name).sort();
++    assert.deepEqual(byKind('pass'), ['Sedlo 2642 m']);
++    assert.deepEqual(byKind('sight'), ['Hrad', 'Vyhlídka']);
++    assert.deepEqual(byKind('peak'), [], 'peaks were not asked for');
++
++    // Without the options nothing of this kind comes back.
++    const plain = await fetchVectorPlaceLabels(track, { tiles: TEMPLATE, zoom: 14, kinds: [] });
++    assert.deepEqual(plain.map(l => l.kind), ['peak']);
++});
++
++test('fetchVectorPlaceLabels: sights do not step down below zoom 14 (tiles carry none there)', async () => {
++    stubFetch(() => new Response(null, { status: 204 }));
++    const long = Array.from({ length: 400 }, (_, i) => ({ lon: 10 + i * 0.01, lat: 47 }));
++    await assert.rejects(fetchVectorPlaceLabels(long, { tiles: TEMPLATE, zoom: 14, sights: true, maxTiles: 50 }), /needs \d+ tiles even at zoom 14/);
++});
+-- 
+2.43.0
+

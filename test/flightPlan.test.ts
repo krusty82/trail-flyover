@@ -237,3 +237,60 @@ test('margins.right: overviews and the follow camera keep clear of a stats colum
         assert.ok(Math.abs(mean - centre) < 0.12, `${preset}: mean tip x ${mean.toFixed(2)}, want ${centre.toFixed(2)}`);
     }
 });
+
+test('endHold: the whole route stays on screen at the end, the video gets longer by it', () => {
+    const pts = Array.from({ length: 300 }, (_, i) => ({ lon: 14 + i * 0.0005, lat: 49 + Math.sin(i / 40) * 0.002, ele: 500 }));
+    const a = buildFlightPlan(pts, { duration: 20 });
+    const b = buildFlightPlan(pts, { duration: 20, endHold: 3 });
+    assert.ok(Math.abs(b.duration - a.duration - 3) < 1e-6);
+    assert.equal(b.meta.endHold, 3);
+    // The camera comes to rest smoothly at the start of the hold, then stands still.
+    const m = (p: ReturnType<typeof b.poseAt>, q: ReturnType<typeof b.poseAt>) =>
+        Math.hypot((p.camera.lon - q.camera.lon) * 73000, (p.camera.lat - q.camera.lat) * 111000, p.camera.alt - q.camera.alt);
+    assert.ok(m(b.poseAt(b.duration - 2), b.poseAt(b.duration)) < 1, 'still for the last 2 s');
+    assert.ok(m(b.poseAt(b.duration - 3.2), b.poseAt(b.duration)) > m(b.poseAt(b.duration - 2), b.poseAt(b.duration)), 'moving before');
+    assert.equal(b.distanceAt(b.duration - 2), b.distanceAt(b.duration), 'trail complete');
+});
+
+test('headingOffset: the camera looks at the trail from the side', () => {
+    const pts = Array.from({ length: 300 }, (_, i) => ({ lon: 14 + i * 0.0005, lat: 49, ele: 500 })); // due east
+    const mid = (o: number) => { const p = buildFlightPlan(pts, { duration: 20, headingOffset: o }); return p.poseAt(10).bearing; };
+    const behind = mid(0), right = mid(90);
+    const diff = ((right - behind + 540) % 360) - 180;
+    assert.ok(Math.abs(diff - 90) < 3, `turned by ${diff}°`);
+});
+
+test('terrain clearance: the trail tip stays in sight in a winding gorge', () => {
+    // Walls 900 m high about 600 m either side of a winding valley floor at 400 m.
+    const LAT = 46, LON = 7, D = Math.PI / 180, R = 6371000;
+    const mx = 1 / (R * D * Math.cos(LAT * D)), my = 1 / (R * D);
+    const path = (u: number): [number, number] => [u * 8000, Math.sin(u * Math.PI * 5) * 900];
+    const walls: Array<[number, number]> = [];
+    for (let k = 0; k <= 80; k++) { const [x, y] = path(k / 80); walls.push([x, y - 600], [x, y + 600]); }
+    const terrain = (lon: number, lat: number) => {
+        const x = (lon - LON) / mx, y = (lat - LAT) / my;
+        let h = 0;
+        for (const [wx, wy] of walls) h = Math.max(h, 900 * Math.exp(-((x - wx) ** 2 + (y - wy) ** 2) / 280 ** 2));
+        return 400 + h;
+    };
+    const pts = Array.from({ length: 600 }, (_, i) => { const [x, y] = path(i / 599); return { lon: LON + x * mx, lat: LAT + y * my, ele: 400 }; });
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot((pts[i].lon - pts[i - 1].lon) / mx, (pts[i].lat - pts[i - 1].lat) / my));
+    for (const preset of ['drone', 'low'] as const) {
+        const plan = buildFlightPlan(pts, { duration: 30, terrain, preset, aspect: 9 / 16 });
+        let hidden = 0, total = 0;
+        for (let t = plan.meta.intro; t <= plan.duration - plan.meta.outro; t += 1 / 10) {
+            const p = plan.poseAt(t), s = plan.distanceAt(t);
+            const tip = pts[Math.max(0, cum.findIndex(c => c >= s))];
+            const tz = terrain(tip.lon, tip.lat) + 2;
+            let blocked = false;
+            for (let k = 1; k < 40 && !blocked; k++) {
+                const f = k / 40;
+                blocked = terrain(p.camera.lon + (tip.lon - p.camera.lon) * f, p.camera.lat + (tip.lat - p.camera.lat) * f) > p.camera.alt + (tz - p.camera.alt) * f + 1;
+            }
+            total++;
+            if (blocked) hidden++;
+        }
+        assert.ok(hidden / total < 0.05, `${preset}: tip hidden in ${((100 * hidden) / total).toFixed(1)} % of the frames`);
+    }
+});

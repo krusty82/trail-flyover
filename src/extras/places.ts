@@ -140,6 +140,19 @@ export interface VectorPlaceLabelOptions {
     /** Include peaks (and volcanoes). Default true. */
     peaks?: boolean;
     /**
+     * Include mountain passes (OpenMapTiles `saddle`) as kind `pass`, the height in the name
+     * ("Col du Galibier 2642 m"). At zoom 12 tiles keep only the most important ones next to peaks;
+     * zoom 14 has all. Default false.
+     */
+    passes?: boolean;
+    /**
+     * Include named sights from the `poi` layer as kind `sight`: castles and ruins, attractions and
+     * viewpoints, monuments and museums. Tiles carry them from zoom 14 only. Default false.
+     */
+    sights?: boolean;
+    /** Lowest zoom a long track may step down to before giving up. Default 10 (14 for `sights`). */
+    minZoom?: number;
+    /**
      * Preferred language of names, e.g. "en" reads `name:en` and falls back to the local name.
      * Default: local names (`name`), as on the ground.
      */
@@ -170,6 +183,8 @@ export class PlaceLabelsError extends Error {
 
 const DEFAULT_KINDS = ['city', 'town', 'village', 'hamlet'];
 const PEAK_CLASSES = new Set(['peak', 'volcano']);
+/** OpenMapTiles poi `class` / `subclass` values that make a sight. */
+const SIGHT_SUBCLASSES = new Set(['castle', 'ruins', 'attraction', 'viewpoint', 'monument', 'museum']);
 const tileJsonCache = new Map<string, Promise<string>>();
 
 async function tileTemplate(o: VectorPlaceLabelOptions): Promise<string> {
@@ -234,8 +249,9 @@ export async function fetchVectorPlaceLabels(points: TrackPoint[], o: VectorPlac
     const maxOff = o.maxOffTrack ?? 2000;
     const maxTiles = o.maxTiles ?? 200;
     let z = Math.max(0, Math.min(14, Math.round(o.zoom ?? 12)));
+    const minZoom = Math.min(z, o.minZoom ?? (o.sights ? 14 : 10));
     let tiles = tilesAlongTrack(points, z, maxOff);
-    while (tiles.size > maxTiles && z > 10) tiles = tilesAlongTrack(points, --z, maxOff);
+    while (tiles.size > maxTiles && z > minZoom) tiles = tilesAlongTrack(points, --z, maxOff);
     if (tiles.size > maxTiles) throw new Error(`Track needs ${tiles.size} tiles even at zoom ${z} (maxTiles ${maxTiles})`);
 
     const template = await tileTemplate(o);
@@ -244,7 +260,11 @@ export async function fetchVectorPlaceLabels(points: TrackPoint[], o: VectorPlac
     }
     const kinds = new Set(o.kinds ?? DEFAULT_KINDS);
     const peaks = o.peaks !== false;
-    const layers = peaks ? ['place', 'mountain_peak'] : ['place'];
+    const passes = o.passes === true;
+    const sights = o.sights === true;
+    const layers = ['place'];
+    if (peaks || passes) layers.push('mountain_peak');
+    if (sights) layers.push('poi');
     const nameKey = o.language ? `name:${o.language}` : null;
     const near = nearTrack(points, maxOff);
     const n = 2 ** z;
@@ -280,8 +300,19 @@ export async function fetchVectorPlaceLabels(points: TrackPoint[], o: VectorPlac
                     add(toLabel(p, kind));
                 }
                 for (const p of data.get('mountain_peak') ?? []) {
-                    if (!PEAK_CLASSES.has(String(p.props.class ?? 'peak'))) continue;
-                    add(toLabel(p, 'peak'));
+                    const cls = String(p.props.class ?? 'peak');
+                    if (peaks && PEAK_CLASSES.has(cls)) add(toLabel(p, 'peak'));
+                    else if (passes && cls === 'saddle') {
+                        const label = toLabel(p, 'pass');
+                        const ele = Number(p.props.ele);
+                        // Height in the name, as on the sign at the top of the pass.
+                        if (label.name && Number.isFinite(ele) && ele > 0) label.name = `${label.name} ${Math.round(ele)} m`;
+                        add(label);
+                    }
+                }
+                for (const p of data.get('poi') ?? []) {
+                    const sub = String(p.props.subclass ?? p.props.class ?? '');
+                    if (SIGHT_SUBCLASSES.has(sub) || SIGHT_SUBCLASSES.has(String(p.props.class ?? ''))) add(toLabel(p, 'sight'));
                 }
                 return;
             } catch (err) {

@@ -208,3 +208,44 @@ test('fetchPlaceLabels: vector tiles by default, Overpass on request', async () 
     const op = await fetchPlaceLabels(track, { source: 'overpass', endpoints: ['https://overpass.test/api'] });
     assert.deepEqual(op.map(l => l.name), ['Blatná']);
 });
+
+test('fetchVectorPlaceLabels: passes with their height and sights, only when asked for', async () => {
+    const Z14 = 14, N14 = 2 ** Z14;
+    const xy14 = (lon: number, lat: number) => {
+        const x = ((lon + 180) / 360) * N14, r = (lat * Math.PI) / 180;
+        const y = ((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2) * N14;
+        return { tx: Math.floor(x), ty: Math.floor(y), fx: x - Math.floor(x), fy: y - Math.floor(y) };
+    };
+    const at = xy14(13.88, 49.4247);
+    stubFetch(url => {
+        const [, z, x, y] = url.match(/\/(\d+)\/(\d+)\/(\d+)\.pbf$/)!.map(Number);
+        if (z !== 14 || x !== at.tx || y !== at.ty) return new Response(null, { status: 204 });
+        return new Response(tile(
+            layer('mountain_peak', [
+                { x: at.fx, y: at.fy, props: { name: 'Sedlo', class: 'saddle', ele: 2642 } },
+                { x: at.fx, y: at.fy, props: { name: 'Vrch', class: 'peak', ele: 520 } },
+            ]),
+            layer('poi', [
+                { x: at.fx, y: at.fy, props: { name: 'Hrad', class: 'castle', subclass: 'castle' } },
+                { x: at.fx, y: at.fy, props: { name: 'Vyhlídka', class: 'attraction', subclass: 'viewpoint' } },
+                { x: at.fx, y: at.fy, props: { name: 'Pekárna', class: 'shop', subclass: 'bakery' } },
+                { x: at.fx, y: at.fy, props: { class: 'attraction', subclass: 'viewpoint' } }, // no name
+            ]),
+        ));
+    });
+    const got = await fetchVectorPlaceLabels(track, { tiles: TEMPLATE, zoom: 14, kinds: [], peaks: false, passes: true, sights: true, maxOffTrack: 300 });
+    const byKind = (k: string) => got.filter(l => l.kind === k).map(l => l.name).sort();
+    assert.deepEqual(byKind('pass'), ['Sedlo 2642 m']);
+    assert.deepEqual(byKind('sight'), ['Hrad', 'Vyhlídka']);
+    assert.deepEqual(byKind('peak'), [], 'peaks were not asked for');
+
+    // Without the options nothing of this kind comes back.
+    const plain = await fetchVectorPlaceLabels(track, { tiles: TEMPLATE, zoom: 14, kinds: [] });
+    assert.deepEqual(plain.map(l => l.kind), ['peak']);
+});
+
+test('fetchVectorPlaceLabels: sights do not step down below zoom 14 (tiles carry none there)', async () => {
+    stubFetch(() => new Response(null, { status: 204 }));
+    const long = Array.from({ length: 400 }, (_, i) => ({ lon: 10 + i * 0.01, lat: 47 }));
+    await assert.rejects(fetchVectorPlaceLabels(long, { tiles: TEMPLATE, zoom: 14, sights: true, maxTiles: 50 }), /needs \d+ tiles even at zoom 14/);
+});

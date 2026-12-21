@@ -51,6 +51,12 @@ export interface TrailFlyoverOptions {
     snow?: false | SnowOptions;
     /** Hillshade 0–1; null = basemap default. */
     hillshade?: number | null;
+    /**
+     * MapLibre tile level-of-detail for the basemap in tilted views
+     * (`map.setSourceTileLodParams`). `{ maxZoomLevelsOnScreen: 1 }` keeps one tile zoom level on
+     * screen: no sharp-next-to-blurry seams, at the cost of more tiles. Default MapLibre's own.
+     */
+    tileLod?: { maxZoomLevelsOnScreen: number; tileCountMaxMinRatio: number };
     flight?: Omit<FlightOptions, 'terrain' | 'aspect' | 'exaggeration'>;
     /**
      * Place names. Only places the track really passes are shown (see `labelReach`), and each
@@ -94,6 +100,11 @@ export interface TrailFlyoverOptions {
      * `hud`, draw it yourself with `drawElevationProfile(ctx, f, rect)`.
      */
     elevationProfile?: boolean;
+    /**
+     * Speed in the built-in panel: 'current' (at the trail tip) or 'max' (top speed so far, shows a
+     * descent's top speed). Needs times in the GPX; nothing is shown without them. Default none.
+     */
+    speed?: 'current' | 'max' | null;
     /** Language of the built-in panel and of status messages: 'en' (default) or 'cs'. */
     locale?: Locale;
     /** Your own texts, on top of the locale's (see `Strings`). */
@@ -101,6 +112,8 @@ export interface TrailFlyoverOptions {
     /** Overlay panel (title, stats). false = none, function = your own. Default built-in. */
     hud?: false | HudRenderer;
     terrainUrl?: string;
+    /** Pixel size of the terrain tiles: 512 for the default (Mapterhorn), 256 for a custom terrainUrl unless given. */
+    terrainTileSize?: 256 | 512;
     /**
      * Pixel ratio for on-screen preview. Default: just enough for the size the stage is
      * displayed at (it is usually scaled down), so the preview renders far fewer pixels.
@@ -288,6 +301,13 @@ export class TrailFlyover {
         await this.enqueue(() => this.rebuild(gen));
     }
 
+    /** Changes the title and subtitle in the overlay; no re-planning, works while playing too. */
+    setMeta(meta: LoadMeta) {
+        if (this.destroyed) return;
+        this.meta = { title: meta.title ?? this.meta.title, subtitle: meta.subtitle ?? this.meta.subtitle };
+        if (!this.busy) this.refreshHudWhenPaused();
+    }
+
     /** Changes options (basemap, camera, labels…) and re-renders. Safe to call while load() is still running. */
     async update(patch: Partial<Omit<TrailFlyoverOptions, 'maplibregl' | 'output' | 'pixelRatio'>>) {
         this.assertIdle();
@@ -311,6 +331,7 @@ export class TrailFlyover {
                     this.map.setSky(this.sky());
                 }
                 if (patch.hillshade !== undefined || patch.basemap !== undefined) this.applyHillshade();
+                if ('tileLod' in patch) this.applyTileLod();
                 if (patch.colors !== undefined || patch.ghostTrail !== undefined) this.applyTrailPaint();
                 if (patch.mode !== undefined) this.applyMode();
             }
@@ -681,7 +702,8 @@ export class TrailFlyover {
         const b = this.basemap;
         const terrainUrl = this.opts.terrainUrl ?? TERRARIUM_URL;
         const tiles = this.baseTiles();
-        const dem = { type: 'raster-dem' as const, tiles: [terrainUrl], tileSize: 256, maxzoom: 14, encoding: 'terrarium' as const };
+        // Mapterhorn serves 512 px tiles; a custom terrainUrl (e.g. AWS) may be 256 px — see terrainTileSize.
+        const dem = { type: 'raster-dem' as const, tiles: [terrainUrl], tileSize: this.opts.terrainTileSize ?? (this.opts.terrainUrl ? 256 : 512), maxzoom: 14, encoding: 'terrarium' as const };
         return {
             version: 8,
             sources: {
@@ -830,6 +852,17 @@ export class TrailFlyover {
         });
         this.map = map;
         this.applyHillshade();
+        this.applyTileLod();
+    }
+
+    /** MapLibre's defaults are (9.314, 3); a source added later starts with them again, so this runs after every basemap swap. */
+    private applyTileLod() {
+        const map = this.map as (MapLibre.Map & { setSourceTileLodParams?: (a: number, b: number, id: string) => void }) | null;
+        if (!map || typeof map.setSourceTileLodParams !== 'function') return;
+        const l = this.opts.tileLod ?? { maxZoomLevelsOnScreen: 9.314, tileCountMaxMinRatio: 3 };
+        for (const id of ['base', 'base-fallback']) {
+            if (map.getSource(id)) map.setSourceTileLodParams(l.maxZoomLevelsOnScreen, l.tileCountMaxMinRatio, id);
+        }
     }
 
     /** What shows through where a tile has not arrived yet (see BasemapDef.background). */
@@ -855,6 +888,7 @@ export class TrailFlyover {
         map.addSource('base', { type: 'raster', tiles: this.baseTiles(), tileSize: b.tileSize, maxzoom: b.maxzoom, attribution: b.attribution });
         const before = map.getLayer('hillshade') ? 'hillshade' : map.getLayer('trail-ghost') ? 'trail-ghost' : undefined;
         map.addLayer({ id: 'base', type: 'raster', source: 'base', paint: { 'raster-fade-duration': 0, ...(b.paint ?? {}) } } as MapLibre.LayerSpecification, before);
+        this.applyTileLod();
     }
 
     private applyHillshade() {
@@ -1135,6 +1169,7 @@ export class TrailFlyover {
             stop: plan.stopAt(t),
             profile: plan.profile,
             showProfile: this.opts.elevationProfile === true,
+            showSpeed: this.opts.speed ?? null,
             strings: this.strings(),
         };
         // The tip goes under the labels: it passes right through the places, and drawn on top it

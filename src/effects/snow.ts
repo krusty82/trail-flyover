@@ -96,7 +96,9 @@ interface SnowParams {
     a: number; // amount
 }
 
-const demCache = new Map<string, Promise<Float32Array | null>>();
+interface DemTile { h: Float32Array; size: number }
+
+const demCache = new Map<string, Promise<DemTile | null>>();
 const DEM_CACHE_MAX = 300;
 const DEM_TIMEOUT_MS = 15000;
 
@@ -108,7 +110,7 @@ async function fetchBitmap(url: string, signal: AbortSignal): Promise<ImageBitma
     return createImageBitmap(await res.blob());
 }
 
-function demTile(template: string, z: number, x: number, y: number): Promise<Float32Array | null> {
+function demTile(template: string, z: number, x: number, y: number): Promise<DemTile | null> {
     const key = `${template}|${z}/${x}/${y}`;
     let p = demCache.get(key);
     if (!p) {
@@ -123,7 +125,7 @@ function demTile(template: string, z: number, x: number, y: number): Promise<Flo
                 const px = ctx.getImageData(0, 0, c.width, c.height).data;
                 const h = new Float32Array(c.width * c.height);
                 for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
-                return h;
+                return { h, size: c.width };
             } catch {
                 return null;
             }
@@ -148,13 +150,20 @@ export function registerSnowProtocol(ml: typeof MapLibre) {
         const url = p.t.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
 
         const DEM_MAX_Z = 14;
-        const dz = Math.max(0, z - DEM_MAX_Z);
-        const demZ = z - dz;
-        const scale = 2 ** dz;
-        const ax = x >> dz, ay = y >> dz;
-        const [bmp, dem] = await Promise.all([
+        /** Worldwide coverage of the default terrain (Mapterhorn); finer levels exist only in some regions. */
+        const DEM_SAFE_Z = 12;
+        // The finest DEM tile that exists: where a level is missing (outside high-resolution coverage),
+        // step up to the parent instead of going without heights (which would mean snow everywhere).
+        const loadDem = async () => {
+            for (let dz = Math.max(0, z - DEM_MAX_Z); z - dz >= 0; dz++) {
+                const t = await demTile(p.d, z - dz, x >> dz, y >> dz);
+                if (t || z - dz <= DEM_SAFE_Z) return t ? { t, dz } : null;
+            }
+            return null;
+        };
+        const [bmp, demHit] = await Promise.all([
             fetchBitmap(url, abort.signal),
-            p.s !== null ? demTile(p.d, demZ, ax, ay) : Promise.resolve(null),
+            p.s !== null ? loadDem() : Promise.resolve(null),
         ]);
 
         const W = bmp.width, H = bmp.height;
@@ -164,8 +173,9 @@ export function registerSnowProtocol(ml: typeof MapLibre) {
         bmp.close();
         const img = ctx.getImageData(0, 0, W, H);
         let heightAt: ((i: number) => number) | null = null;
-        if (dem) {
-            const DW = 256;
+        if (demHit) {
+            const { t: { h: dem, size: DW }, dz } = demHit;
+            const scale = 2 ** dz, ax = x >> dz, ay = y >> dz;
             const offX = ((x - ax * scale) / scale) * DW, offY = ((y - ay * scale) / scale) * DW;
             const k = DW / scale / W;
             heightAt = (i: number) => {

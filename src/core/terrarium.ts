@@ -1,5 +1,6 @@
 /**
- * Synchronous DEM sampler backed by Terrarium-encoded PNG tiles (AWS Open Data, free, no key).
+ * Synchronous DEM sampler backed by Terrarium-encoded tiles (Mapterhorn by default: free, no key,
+ * 512 px WebP, worldwide to z12 and finer where high-resolution data exist).
  *
  * The flight plan needs ground heights for the camera *before* rendering and
  * independent of what the map has loaded, otherwise the camera height would
@@ -7,7 +8,7 @@
  */
 import type { ElevationSampler } from './flightPlan.ts';
 
-export const TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+export const TERRARIUM_URL = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 
 export interface BBox {
     west: number;
@@ -27,7 +28,8 @@ export interface TerrariumOptions {
     tileTimeoutMs?: number;
 }
 
-const TILE = 256;
+/** Tile size when no tile could be read; otherwise taken from the tiles themselves (256 or 512 px). */
+const DEFAULT_TILE = 256;
 
 /** Continuous tile X (not wrapped): longitudes past ±180° map past the edge of the world grid. */
 const lonToX = (lon: number, z: number) => ((lon + 180) / 360) * 2 ** z;
@@ -60,8 +62,10 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions = 
     const jobs: Array<[number, number]> = [];
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push([x, y]);
 
-    const canvas = new OffscreenCanvas(TILE, TILE);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    // Terrarium tiles come as 256 px (AWS) or 512 px (Mapterhorn): the size is read from the first tile.
+    let TILE = 0;
+    let canvas: OffscreenCanvas | null = null;
+    let ctx: OffscreenCanvasRenderingContext2D | null = null;
 
     const fetchTile = async ([x, y]: [number, number]) => {
         // Tracks across the antimeridian have x outside the grid → wrap for the request only.
@@ -73,6 +77,12 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions = 
         });
         if (!res.ok) return; // missing tile → NaN there, the plan falls back to GPS heights
         const bmp = await createImageBitmap(await res.blob());
+        if (!TILE) TILE = bmp.width;
+        if (bmp.width !== TILE || bmp.height !== TILE) { bmp.close(); return; } // mixed sizes: skip, not misread
+        if (!canvas || !ctx) {
+            canvas = new OffscreenCanvas(TILE, TILE);
+            ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+        }
         ctx.clearRect(0, 0, TILE, TILE);
         ctx.drawImage(bmp, 0, 0);
         bmp.close();
@@ -92,6 +102,7 @@ export async function loadTerrariumSampler(bbox: BBox, opts: TerrariumOptions = 
         }),
     );
 
+    if (!TILE) TILE = DEFAULT_TILE;
     const heightAt = (gx: number, gy: number): number => {
         const tx = Math.floor(gx / TILE), ty = Math.floor(gy / TILE);
         const t = tiles.get(`${tx}/${ty}`);

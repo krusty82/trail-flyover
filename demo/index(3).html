@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3D Flyover of your GPX Track | OnlineTopoMap</title>
+<meta name="description" content="Create a smooth 3D fly-over of your GPS track on the OnlineTopoMap topographic map – free, in your browser, with MP4/WebM video export.">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" href="https://onlinetopomap.com/favicon-96.png">
+<!-- Site stylesheet: adjust the path if the flyover page does not live in the web root -->
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="dist/maplibre-gl.css">
+<style>
+  /* Only the flyover app itself. Header, map switch, burger and menu come from style.css. */
+  html, body { height:100%; }
+  body { display:flex; flex-direction:column; }
+  .site-header { flex:0 0 auto; }
+
+  .fx-app { flex:1; min-height:0; display:grid; grid-template-columns: 330px 1fr; }
+  .fx-app aside { background:var(--bg-soft); border-right:1px solid var(--line); overflow:auto; padding:20px 20px 28px; font-size:14px; line-height:1.4; }
+  .fx-app h1 { font-size:1.45rem; margin:0 0 4px; }
+  .fx-app .sub { color:var(--ink-soft); font-size:.82rem; margin-bottom:16px; }
+  .fx-app h2 { font-family:var(--f-mono); font-size:.68rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-soft); margin:22px 0 8px; font-weight:500; }
+
+  .fx-app .seg { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:6px; }
+  .fx-app .seg button, .fx-app .fb { background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:999px; padding:.55em .7em; min-height:38px;
+    cursor:pointer; font:inherit; font-weight:600; font-size:.85rem; transition:border-color .15s, background .15s, color .15s; }
+  .fx-app .seg button:hover, .fx-app .fb:hover:not(:disabled) { border-color:var(--ink); }
+  .fx-app .seg button[aria-pressed="true"] { background:var(--ink); border-color:var(--ink); color:#fff; }
+  .fx-app .fb.primary { background:var(--lime); border-color:var(--lime); color:var(--lime-ink); }
+  .fx-app .fb.primary:hover:not(:disabled) { border-color:var(--lime-ink); }
+  .fx-app .fb:disabled { opacity:.45; cursor:default; }
+  .fx-app select { width:100%; background:#fff; color:var(--ink); border:1.5px solid var(--line); border-radius:var(--radius-sm); padding:.6em .7em; font:inherit; }
+  .fx-app label.row { display:flex; justify-content:space-between; align-items:center; margin:12px 0 4px; color:var(--ink-soft); }
+  .fx-app label.row b { font-family:var(--f-mono); font-weight:500; font-size:.78rem; background:#fff; border:1px solid var(--line); color:var(--ink); padding:1px 8px; border-radius:999px; }
+  .fx-app input[type=range] { width:100%; accent-color:var(--ink); }
+  .fx-app .check { display:flex; gap:8px; align-items:center; margin-top:10px; color:var(--ink-soft); }
+  .fx-app .check input { accent-color:var(--ink); }
+  .fx-app .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:8px; }
+  .fx-app .hint { font-size:.74rem; color:var(--ink-soft); opacity:.85; margin-top:4px; }
+  .fx-app .status { margin-top:14px; font-size:.78rem; color:var(--ink-soft); min-height:18px; }
+  .fx-app .progress { height:4px; background:var(--line); border-radius:2px; overflow:hidden; margin-top:6px; }
+  .fx-app .progress i { display:block; height:100%; width:0; background:var(--ink); transition:width .1s; }
+  .fx-app .meta { font-size:.78rem; color:var(--ink-soft); margin-top:12px; display:grid; grid-template-columns:auto 1fr; gap:2px 10px; }
+  .fx-app #downloads a { display:block; color:var(--ink); font-weight:600; text-decoration:underline; margin-top:6px; font-size:.85rem; }
+  .fx-app .credit { margin-top:24px; font-size:.72rem; color:var(--ink-soft); opacity:.85; }
+  .fx-app .credit a { text-decoration:underline; }
+
+  .fx-app main { display:grid; grid-template-rows:1fr auto; min-width:0; min-height:0; }
+  #stage { position:relative; margin:16px; border-radius:var(--radius); background:#e4e2d8; overflow:hidden; }
+  .fx-app .bar { display:flex; gap:10px; align-items:center; padding:0 16px 16px; }
+  .fx-app .bar input[type=range] { flex:1; }
+  .fx-app .time { font-family:var(--f-mono); font-size:.8rem; font-variant-numeric:tabular-nums; color:var(--ink-soft); min-width:92px; text-align:right; }
+
+  /* Small screens: map on top, controls below, page scrolls */
+  @media (max-width: 860px) {
+    html, body { height:auto; min-height:100%; }
+    .fx-app { display:block; }
+    .fx-app main { min-height:68vh; min-height:68svh; }
+    .fx-app aside { border-right:0; border-top:1px solid var(--line); overflow:visible; }
+  }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="nav">
+    <a class="brand" href="https://onlinetopomap.com/home.html">
+      <img class="brand-icon" src="https://onlinetopomap.com/favicon-96.png" alt="">OnlineTopoMap
+    </a>
+
+    <nav class="map-switch" aria-label="Map styles">
+      <a class="ms-btn" href="https://onlinetopomap.com/index.html?style=topo" title="Topographic Map"><span class="ms-long">Topographic Map</span><span class="ms-short">Topo</span></a>
+      <a class="ms-btn" href="https://onlinetopomap.com/relief.html" title="Relief Map"><span class="ms-long">Relief Map</span><span class="ms-short">Relief</span></a>
+      <a class="ms-btn" href="https://onlinetopomap.com/3d.html" title="3D Map"><span class="ms-long">3D Map</span><span class="ms-short">3D</span></a>
+      <a class="ms-btn is-active" href="#" aria-current="page" title="3D Flyover"><span class="ms-long">Flyover</span><span class="ms-short">Flyover</span></a>
+    </nav>
+
+    <div class="nav-right">
+      <div class="share" id="share">
+        <button class="share-btn" type="button" id="shareBtn" aria-expanded="false" aria-haspopup="true">
+          <svg class="share-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/></svg>
+          <span class="share-label">Share</span>
+        </button>
+        <div class="share-menu" id="shareMenu" hidden>
+          <button class="share-item" type="button" data-net="native" hidden>Share…</button>
+          <button class="share-item" type="button" data-net="copy">Copy link</button>
+        </div>
+      </div>
+
+      <span class="social-links">
+        <a class="social-link" href="https://www.instagram.com/top_o_map/" title="OnlineTopoMap on Instagram"><img src="https://onlinetopomap.com/social-icons/instagram.png" alt="Instagram"></a>
+        <a class="social-link" href="https://www.facebook.com/profile.php?id=61597412302030" title="OnlineTopoMap on Facebook"><img src="https://onlinetopomap.com/social-icons/facebook.png" alt="Facebook"></a>
+        <a class="social-link" href="https://www.reddit.com/r/Top_O_Map/" title="OnlineTopoMap on Reddit"><img src="https://onlinetopomap.com/social-icons/reddit.svg" alt="Reddit"></a>
+      </span>
+
+      <span class="lang-switch">
+        <span class="lang-opt is-active" lang="en">EN</span>
+        <a class="lang-opt" lang="de" href="https://onlinetopomap.de/" title="Deutsche Version">DE</a>
+      </span>
+
+      <button class="burger" type="button" id="burger" aria-expanded="false" aria-controls="menu">
+        <span class="burger-label">Menu</span>
+        <span class="burger-icon" aria-hidden="true"><span></span><span></span></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="menu-overlay" id="menu" aria-hidden="true">
+  <div class="menu-overlay-inner">
+    <nav aria-label="Menu">
+      <ul class="menu-links">
+        <li><a href="https://onlinetopomap.com/index.html">Map <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/home.html">Home <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/regions-cities.html">Regions &amp; Cities <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/about-us.html">About us <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/faq.html">FAQ <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/support-us.html">Support us <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/contact-us.html">Contact us <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/legal-notice.html">Legal notice <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/privacy-policy.html">Privacy policy <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/disclaimer.html">Disclaimer <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/terms-and-conditions.html">Terms &amp; conditions <span class="arrow">→</span></a></li>
+        <li><a href="https://onlinetopomap.com/sources.html">Data sources <span class="arrow">→</span></a></li>
+        <li><a href="#" id="privacySettings">Privacy settings</a></li>
+      </ul>
+    </nav>
+    <div class="menu-meta">
+      <div class="menu-maps">
+        <div class="menu-maps-title">Map styles</div>
+        <a class="menu-map-link" href="https://onlinetopomap.com/index.html?style=topo">Topographic Map <span class="arrow">→</span></a>
+        <a class="menu-map-link" href="https://onlinetopomap.com/relief.html">Relief Map <span class="arrow">→</span></a>
+        <a class="menu-map-link" href="https://onlinetopomap.com/3d.html">3D Map <span class="arrow">→</span></a>
+      </div>
+      <span class="eyebrow">OnlineTopoMap</span>
+      <p>Worldwide, free, no sign-up. Choose the map style that suits your trip.</p>
+      <div class="menu-social">
+        <span class="menu-maps-title">Follow us</span>
+        <div class="menu-social-links">
+          <a class="menu-social-link" href="https://www.instagram.com/top_o_map/"><img src="https://onlinetopomap.com/social-icons/instagram.png" alt="">Instagram</a>
+          <a class="menu-social-link" href="https://www.facebook.com/profile.php?id=61597412302030"><img src="https://onlinetopomap.com/social-icons/facebook.png" alt="">Facebook</a>
+          <a class="menu-social-link" href="https://www.reddit.com/r/Top_O_Map/"><img src="https://onlinetopomap.com/social-icons/reddit.svg" alt="">Reddit</a>
+        </div>
+      </div>
+      <a class="contact-link" href="https://onlinetopomap.de/">Deutsche Version →</a>
+    </div>
+  </div>
+</div>
+
+<div class="fx-app">
+  <aside>
+    <h1>3D Flyover</h1>
+    <div class="sub">Fly over your GPX track in 3D and export it as a video · free, no sign-up</div>
+
+    <h2>Track</h2>
+    <input type="file" id="gpx" accept=".gpx" hidden>
+    <select id="sample">
+      <option value="tolmin.gpx">Tolmin → Gorizia → Koper (121 km)</option>
+    </select>
+    <button class="fb" id="openGpx" style="width:100%;margin-top:6px">📂 Open your own GPX…</button>
+    <div class="hint" id="trackInfo"></div>
+
+    <h2>View</h2>
+    <div class="seg" id="mode">
+      <button data-v="3d" aria-pressed="true">3D terrain</button>
+      <button data-v="2d">2D map</button>
+    </div>
+
+    <h2>Camera movement</h2>
+    <div class="seg" id="camera">
+      <button data-v="follow" aria-pressed="true">Follows the track</button>
+      <button data-v="static">Whole route (static)</button>
+    </div>
+
+    <h2>Aspect ratio</h2>
+    <div class="seg" id="aspect">
+      <button data-v="story">Story 9:16</button>
+      <button data-v="feed" aria-pressed="true">Feed 4:5</button>
+      <button data-v="wide">Wide 16:9</button>
+    </div>
+
+    <h2>Basemap</h2>
+    <select id="basemap"></select>
+    <div class="hint" id="basemapHint"></div>
+    <label class="row" for="maxzoom" style="margin-top:12px">Tile detail (max. zoom)</label>
+    <select id="maxzoom">
+      <option value="0" selected>Auto (maximum of the map)</option>
+      <option value="16">16 – very sharp</option>
+      <option value="15">15</option>
+      <option value="14">14</option>
+      <option value="13">13</option>
+      <option value="12">12 – coarse, few tiles</option>
+    </select>
+    <div class="hint">Closer views are stretched beyond this level. Lower = fewer tiles and fewer level changes during the flight.</div>
+
+    <label class="check"><input type="checkbox" id="snow"> ❄️ Winter filter (snowy landscape)</label>
+    <div id="snowBox" hidden>
+      <label class="row">Snow line <b id="snowlineLabel">everywhere</b></label>
+      <input type="range" id="snowline" min="0" max="1300" step="50" value="0">
+      <div class="hint">0 = snow everywhere; otherwise summer stays below this elevation</div>
+    </div>
+
+    <h2>Camera</h2>
+    <div class="seg" id="preset">
+      <button data-v="drone" aria-pressed="true">Drone</button>
+      <button data-v="low">Low flight</button>
+      <button data-v="overview">Overview</button>
+    </div>
+    <label class="row">Video length <b id="durLabel">auto</b></label>
+    <input type="range" id="duration" min="0" max="60" step="1" value="0">
+    <div class="hint">0 = automatic, by track length (stops come on top)</div>
+    <label class="row">Terrain exaggeration <b id="exLabel">1.4×</b></label>
+    <input type="range" id="exaggeration" min="1" max="2.5" step="0.1" value="1.4">
+    <label class="check"><input type="checkbox" id="labels" checked> Names of towns and peaks (OSM)</label>
+    <label class="row">Only places on the route <b id="reachLabel">villages within 400 m</b></label>
+    <input type="range" id="reach" min="50" max="400" step="25" value="100">
+    <div class="hint">A name appears at the moment the trail reaches the place.</div>
+    <label class="check"><input type="checkbox" id="profile"> Elevation profile</label>
+    <label class="check"><input type="checkbox" id="stops"> Stops for photos (3 sample stops)</label>
+    <label class="check"><input type="checkbox" id="ghost" checked> Rest of the route shown faintly</label>
+
+    <h2>Export</h2>
+    <button class="fb" id="prefetch" style="width:100%">⤓ Preload tiles for smooth playback</button>
+    <div class="grid2">
+      <button class="fb primary" id="exportMp4">Video MP4</button>
+      <button class="fb" id="exportWebm">Video WebM</button>
+      <button class="fb" id="exportPng">Image PNG</button>
+      <button class="fb" id="cancel" disabled>Cancel</button>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="progress"><i id="progress"></i></div>
+    <div id="downloads"></div>
+
+    <div class="meta" id="meta"></div>
+    <div class="credit">Kartendaten: © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> Mitwirkende | Höhendaten: <a href="https://top-o-map.de/quellen.html">Copernicus, Sonny</a> | Stil basiert auf: © <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>) | Bereitgestellt von: <a href="https://top-o-map.de">Top-O-Map</a><br>Flyover-Player basiert auf <a href="https://github.com/zpracny/trail-flyover">Trail Flyover</a> (MIT)</div>
+  </aside>
+  <main>
+    <div id="stage"></div>
+    <div class="bar">
+      <button class="fb primary" id="play" style="min-width:110px">▶ Play</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0">
+      <span class="time" id="time">0.0 / 0.0 s</span>
+    </div>
+  </main>
+</div>
+
+<script>
+  // Header height for the fullscreen menu (style.css expects --header-h to be measured live)
+  // Menu, share and privacy link live outside <aside>, so the export code never disables them.
+  (function () {
+    var body = document.body, header = document.querySelector('.site-header');
+    var burger = document.getElementById('burger'), menu = document.getElementById('menu');
+
+    function measure() { document.documentElement.style.setProperty('--header-h', header.offsetHeight + 'px'); }
+    measure(); addEventListener('resize', measure);
+
+    function setMenu(open) {
+      body.classList.toggle('menu-open', open);
+      menu.setAttribute('aria-hidden', String(!open));
+      burger.setAttribute('aria-expanded', String(open));
+    }
+    burger.addEventListener('click', function () { setMenu(!body.classList.contains('menu-open')); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { setMenu(false); setShare(false); } });
+
+    // Share menu
+    var share = document.getElementById('share'), shareBtn = document.getElementById('shareBtn'), shareMenu = document.getElementById('shareMenu');
+    var url = location.href.split('#')[0];
+    function setShare(open) {
+      shareMenu.hidden = !open; share.classList.toggle('is-open', open); shareBtn.setAttribute('aria-expanded', String(open));
+    }
+    var nativeItem = shareMenu.querySelector('[data-net="native"]');
+    if (navigator.share) nativeItem.hidden = false;
+    shareBtn.addEventListener('click', function (e) { e.stopPropagation(); setShare(shareMenu.hidden); });
+    document.addEventListener('click', function (e) { if (!share.contains(e.target)) setShare(false); });
+    nativeItem.addEventListener('click', function () { navigator.share({ title: document.title, url: url }).catch(function () {}); setShare(false); });
+    shareMenu.querySelector('[data-net="copy"]').addEventListener('click', function () {
+      var item = this, old = item.textContent;
+      (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(function () {
+        item.textContent = 'Link copied'; item.classList.add('is-done');
+        setTimeout(function () { item.textContent = old; item.classList.remove('is-done'); setShare(false); }, 1200);
+      }).catch(function () { prompt('Link', url); });
+    });
+
+    // "Privacy settings": hook this up to your consent.js (the function name depends on your script)
+    document.getElementById('privacySettings').addEventListener('click', function (e) {
+      e.preventDefault(); setMenu(false);
+      if (window.otmConsent && typeof window.otmConsent.open === 'function') window.otmConsent.open();
+    });
+  })();
+</script>
+<script type="module" src="dist/main.js"></script>
+</body>
+</html>

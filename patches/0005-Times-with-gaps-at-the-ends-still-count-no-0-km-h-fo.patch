@@ -1,0 +1,97 @@
+From b9aa9675b11a64f20c314313f35402920130c20c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 12:36:39 +0100
+Subject: [PATCH 5/9] Times with gaps at the ends still count; no '0 km/h' for
+ tracks stamped alike; speed hint from the plan; ad areas labelled for screen
+ readers
+
+---
+ demo/main.ts           |  5 +++--
+ site/flyover.html      |  4 ++--
+ src/core/flightPlan.ts |  6 +++++-
+ test/speed.test.ts     | 15 +++++++++++++++
+ 4 files changed, 25 insertions(+), 5 deletions(-)
+
+diff --git a/demo/main.ts b/demo/main.ts
+index 0d752be..0f509b1 100644
+--- a/demo/main.ts
++++ b/demo/main.ts
+@@ -298,6 +298,8 @@ async function createPlayer() {
+     await player.load(state.points, videoMeta());
+     if (player !== fly) return; // replaced by a newer player while loading (aspect switched, new GPX)
+     renderMeta();
++    const hint = opt('speedHint');
++    if (hint) hint.textContent = player.flightPlan?.statsAt(0).speed == null ? 'This track has no times, so no speed can be shown.' : '';
+     status('Ready. Tip: “Preload tiles” before playing = no holes in the map.', 0);
+ }
+ 
+@@ -315,8 +317,7 @@ async function loadGpxText(text: string, fallbackName: string) {
+     const ti = opt<HTMLInputElement>('videoTitle'), su = opt<HTMLInputElement>('videoSubtitle');
+     if (ti) ti.value = state.name;
+     if (su) su.value = state.subtitle;
+-    const sp = opt('speedHint');
+-    if (sp) sp.textContent = t0 ? '' : 'This track has no times, so no speed can be shown.';
++
+     state.labels = state.waypoints;
+     await createPlayer();
+     if (state.labelsOn) void loadLabels();
+diff --git a/site/flyover.html b/site/flyover.html
+index 44538a2..99252f2 100644
+--- a/site/flyover.html
++++ b/site/flyover.html
+@@ -398,10 +398,10 @@ gtag('consent', 'default', {
+     </div>
+   </main>
+   <!-- Werbung breit: "Flyover - vertikal" -->
+-  <div class="ad-rail ad-rail-end" id="adRail" aria-label="Advertisement" hidden></div>
++  <div class="ad-rail ad-rail-end" id="adRail" role="complementary" aria-label="Advertisement" hidden></div>
+ </div>
+ <!-- Werbung schmal: "Flyover - waagrecht", Streifen am unteren Rand wie auf den Kartenseiten (Klassen aus style.css) -->
+-<div class="ad-banner fx-banner" id="adBanner" aria-label="Advertisement" hidden></div>
++<div class="ad-banner fx-banner" id="adBanner" role="complementary" aria-label="Advertisement" hidden></div>
+ 
+ <script>
+   // Simple mode for the flyover. main.js is unchanged and keeps driving the same element ids;
+diff --git a/src/core/flightPlan.ts b/src/core/flightPlan.ts
+index 284600d..e4ebb52 100644
+--- a/src/core/flightPlan.ts
++++ b/src/core/flightPlan.ts
+@@ -288,7 +288,11 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}):
+     // Per-point channels carried through the resampling: exact recorded distance and moving time.
+     const rawDist = new Float64Array(pts.length);
+     for (let i = 1; i < pts.length; i++) rawDist[i] = rawDist[i - 1] + haversine(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+-    const rawTime = Number.isFinite(ts[0]) && Number.isFinite(ts[pts.length - 1]) ? fillGaps(ts) : null;
++    // Times count when at least two points have one and they span more than 10 s; points without a
++    // time (often the first or last one) are filled in. All points stamped alike are no recording.
++    let tFirst = NaN, tLast = NaN, timed = 0;
++    for (let i = 0; i < ts.length; i++) if (Number.isFinite(ts[i])) { if (!timed++) tFirst = ts[i]; tLast = ts[i]; }
++    const rawTime = timed >= 2 && Math.abs(tLast - tFirst) > 10000 ? fillGaps(ts) : null;
+     const rawMoving = rawTime ? movingTime(pts, rawTime) : null;
+     const rawSpeed = rawTime ? groundSpeed(rawDist, rawTime) : null;
+ 
+diff --git a/test/speed.test.ts b/test/speed.test.ts
+index 82481b2..0dbfe13 100644
+--- a/test/speed.test.ts
++++ b/test/speed.test.ts
+@@ -35,3 +35,18 @@ test('speed: gaps in the recording count as pauses', () => {
+     const s = groundSpeed(Float64Array.from(d), Float64Array.from(t));
+     assert.ok(Math.max(...s) < 6, `a 2 km jump over a two-minute gap is no speed: ${Math.max(...s)}`);
+ });
++
++test('speed: times only on some points, or all alike', async () => {
++    const { buildFlightPlan } = await import('../src/core/flightPlan.ts');
++    const T0 = Date.parse('2026-07-14T08:00:00Z');
++    const track = (time: (i: number) => number | null) =>
++        Array.from({ length: 1500 }, (_, i) => ({ lon: 6 + i * 0.0001, lat: 45, ele: 700, time: time(i) }));
++    // First and last point without a time, as some devices write them: speed is still there.
++    const gaps = buildFlightPlan(track(i => (i === 0 || i === 1499 ? null : T0 + i * 1000)));
++    const s = gaps.statsAt(gaps.duration / 2).speed;
++    assert.ok(s !== null && Math.abs(s - 7.9) < 1, `about 7.9 m/s: ${s}`);
++    // Every point stamped with the same time: no speed at all rather than "0 km/h".
++    const same = buildFlightPlan(track(() => T0));
++    assert.equal(same.statsAt(same.duration / 2).speed, null);
++    assert.equal(same.statsAt(same.duration / 2).moving, null);
++});
+-- 
+2.43.0
+

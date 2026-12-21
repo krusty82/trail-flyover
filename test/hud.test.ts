@@ -61,8 +61,8 @@ test('labels: a loop that returns to its start keeps the start label at the begi
 function frame(over: Partial<HudFrame> = {}): HudFrame {
     return {
         width: 1080, height: 1350, scale: 1, t: 5, duration: 20, progress: 0.4,
-        stats: { distance: 12345, ascent: 321, elapsed: 4000, moving: 3600, elevation: 512 },
-        total: { distance: 30000, ascent: 800, elapsed: 9000, moving: 8000, elevation: 400 },
+        stats: { distance: 12345, ascent: 321, elapsed: 4000, moving: 3600, elevation: 512, speed: null, maxSpeed: null },
+        total: { distance: 30000, ascent: 800, elapsed: 9000, moving: 8000, elevation: 400, speed: null, maxSpeed: null },
         pose: { camera: { lon: 14, lat: 48.99, alt: 3000 }, target: { lon: 14, lat: 49, alt: 500 }, bearing: 0, pitch: 60, range: 3000 },
         project: (lon, lat) => ({ x: 540 + (lon - 14) * 20000, y: 675 - (lat - 49) * 20000 }),
         tip: { x: 540, y: 700 }, title: 'Test', subtitle: '1. ledna 2026', attribution: '© Test', accent: '#ff7a1a',
@@ -360,15 +360,15 @@ test('default HUD: long titles are shortened to fit, stats show moving time, not
     assert.ok(drawn.includes('12.3 km') && drawn.includes('321 m') && drawn.includes('1 h 00 min') && drawn.includes('moving time'), drawn.join(' | '));
     // No timestamps → elevation instead of time; no elevation either → two cells only.
     const b = fakeCtx();
-    drawDefaultHud(b.ctx, frame({ stats: { distance: 900, ascent: 0, elapsed: null, moving: null, elevation: 512 } }));
+    drawDefaultHud(b.ctx, frame({ stats: { distance: 900, ascent: 0, elapsed: null, moving: null, elevation: 512, speed: null, maxSpeed: null } }));
     assert.ok(b.texts().includes('900 m') && b.texts().includes('512 m a.s.l.'));
     const c = fakeCtx();
-    drawDefaultHud(c.ctx, frame({ title: '', subtitle: '', stats: { distance: 0, ascent: 0, elapsed: null, moving: null, elevation: NaN } }));
+    drawDefaultHud(c.ctx, frame({ title: '', subtitle: '', stats: { distance: 0, ascent: 0, elapsed: null, moving: null, elevation: NaN, speed: null, maxSpeed: null } }));
     assert.ok(!c.texts().some(t => t.includes('NaN')));
 });
 
 test('attribution: a long credit line is wrapped, never cut off or wider than the picture', () => {
-    const credit = 'Sources: Esri, HERE, Garmin, Intermap, increment P Corp., GEBCO, USGS, FAO, NPS, NRCAN, GeoBase, IGN, Kadaster NL, Ordnance Survey, Esri Japan, METI, Esri China (Hong Kong), © OpenStreetMap contributors, GIS User Community · terén: AWS Terrain Tiles';
+    const credit = 'Sources: Esri, HERE, Garmin, Intermap, increment P Corp., GEBCO, USGS, FAO, NPS, NRCAN, GeoBase, IGN, Kadaster NL, Ordnance Survey, Esri Japan, METI, Esri China (Hong Kong), © OpenStreetMap contributors, GIS User Community · terén: © Mapterhorn';
     for (const width of [1080, 1920]) {
         const { ctx, calls } = fakeCtx();
         drawDefaultHud(ctx, frame({ width, attribution: credit }));
@@ -435,7 +435,9 @@ test('basemaps: every definition is complete and consistent', () => {
         assert.ok(b.hillshade >= 0 && b.hillshade <= 1);
         assert.ok(['open', 'personal', 'no'].includes(b.sharing!), `${id}: sharing terms are stated`);
         assert.notEqual(b.sharing, 'no', `${id}: built-in basemaps may be exported and shared`);
-        assert.ok(!b.requiresKey, `${id}: built-in basemaps work without an API key`);
+        // The Top-O-Map tiles (onlinetopomap.com) need the site's key; every other built-in works without one.
+        if (id.startsWith('otm')) assert.equal(b.requiresKey, 'topomap', `${id}: Top-O-Map key`);
+        else assert.ok(!b.requiresKey, `${id}: built-in basemaps work without an API key`);
         // A colour close to the imagery, so a tile still loading looks like haze, not a bright patch.
         assert.match(b.background ?? '', /^#[0-9a-f]{6}$/, `${id}: background colour for gaps`);
         const lum = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).reduce((a, c) => a + c, 0) / 3;
