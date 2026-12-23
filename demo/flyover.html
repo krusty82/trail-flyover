@@ -256,7 +256,7 @@ gtag('consent', 'default', {
       <p class="sub">Turn your GPX track into a 3D video. Free, no sign-up.</p>
 
       <h2>1. Your track</h2>
-      <input type="file" id="gpx" accept=".gpx" hidden>
+      <input type="file" id="gpx" accept=".gpx,.fit,.igc" hidden>
       <button class="drop" id="openGpx" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
         <span><b>Open GPX file</b><small>or drop it anywhere on this page</small></span>
@@ -318,6 +318,8 @@ gtag('consent', 'default', {
         <div class="hint indent">Only in 3D. Loads more map tiles.</div>
 
         <h3>Camera</h3>
+        <label class="check"><input type="checkbox" id="flight" autocomplete="off"> Flight: track at the heights from the GPX</label>
+        <div class="hint indent" id="flightHint">For paragliding, gliding or drone flights. The track floats at the recorded height, with a dashed line down to the ground.</div>
         <div class="seg" id="camera">
           <button type="button" data-v="follow" aria-pressed="true">Follow track</button>
           <button type="button" data-v="static" aria-pressed="false">Whole route</button>
@@ -527,7 +529,7 @@ gtag('consent', 'default', {
 
     // ---- More options: what differs from the standard, and the way back ----
     var SEG = { mode: '3d', camera: 'follow', preset: 'drone' };
-    var INPUTS = ['exaggeration', 'snow', 'snowline', 'oneLevel', 'duration', 'lookFrom', 'prefHeading', 'maxTurn', 'labels', 'reach', 'passes', 'sights', 'waypoints', 'profile', 'speedSign', 'ghost', 'stops'];
+    var INPUTS = ['exaggeration', 'snow', 'snowline', 'oneLevel', 'duration', 'flight', 'lookFrom', 'prefHeading', 'maxTurn', 'labels', 'reach', 'passes', 'sights', 'waypoints', 'profile', 'speedSign', 'ghost', 'stops'];
     var SELECTS = { basemap: 'otm-2x', maxzoom: '0', tilt: 'auto', distance: '1', intro: '', outro: '', endHold: '2', speed: 'off' };
     function differs() {
       var list = [];

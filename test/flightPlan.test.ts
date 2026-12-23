@@ -294,3 +294,34 @@ test('terrain clearance: the trail tip stays in sight in a winding gorge', () =>
         assert.ok(hidden / total < 0.05, `${preset}: tip hidden in ${((100 * hidden) / total).toFixed(1)} % of the frames`);
     }
 });
+
+test("altitude 'gps': the trail follows the GPX heights, never below the terrain", () => {
+    // A paraglider: starts on a 1500 m ridge, flies out over a valley at 800 m, sinks to 1000 m.
+    const pts = Array.from({ length: 400 }, (_, i) => ({ lon: 7 + i * 0.0004, lat: 46, ele: 1600 - i * 1.5 }));
+    const terrain = (lon: number) => (lon < 7.02 ? 1500 : 800 + 400 * Math.max(0, (lon - 7.1) * 20));
+    const ground = buildFlightPlan(pts, { duration: 20, terrain });
+    const air = buildFlightPlan(pts, { duration: 20, terrain, altitude: 'gps' });
+    assert.equal(ground.meta.altitude, 'ground');
+    assert.equal(air.meta.altitude, 'gps');
+    const at = (p: typeof air, lon: number) => {
+        let k = 0;
+        for (let i = 0; i < p.track.lon.length; i++) if (Math.abs(p.track.lon[i] - lon) < Math.abs(p.track.lon[k] - lon)) k = i;
+        return p.track.alt[k];
+    };
+    // Over the valley the flight is far above the ground; the ground trail lies on the terrain.
+    assert.ok(Math.abs(at(ground, 7.05) - 800) < 5, `ground: ${at(ground, 7.05)}`);
+    assert.ok(Math.abs(at(air, 7.05) - (1600 - 125 * 1.5)) < 30, `air: ${at(air, 7.05)}`);
+    // Where the GPS heights would be inside the hill, the trail stays on top of it.
+    for (let i = 0; i < air.track.alt.length; i++) {
+        assert.ok(air.track.alt[i] >= terrain(air.track.lon[i]) - 1e-6, 'never below the terrain');
+    }
+    // The tip the camera aims at is in the air too.
+    assert.ok(air.tipAt(air.meta.intro + 5).ele > ground.tipAt(ground.meta.intro + 5).ele + 200);
+});
+
+test("altitude 'gps' without heights in the GPX stays on the ground", () => {
+    const pts = Array.from({ length: 200 }, (_, i) => ({ lon: 7 + i * 0.0004, lat: 46 }));
+    const plan = buildFlightPlan(pts, { duration: 20, terrain: () => 900, altitude: 'gps' });
+    assert.equal(plan.meta.altitude, 'ground');
+    assert.ok(plan.track.alt.every(h => Math.abs(h - 900) < 1e-6));
+});

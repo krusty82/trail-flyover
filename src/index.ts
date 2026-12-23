@@ -12,6 +12,9 @@ export type {
 export { STRINGS, resolveStrings } from './core/i18n.ts';
 export type { Strings, Locale } from './core/i18n.ts';
 export { parseGpx } from './core/gpx.ts';
+export { parseTrack } from './core/track.ts';
+export { parseFit } from './core/fit.ts';
+export { parseIgc } from './core/igc.ts';
 export type { ParsedGpx, GpxWaypoint } from './core/gpx.ts';
 export { sanitizeTrack, unwrapLongitudes } from './core/clean.ts';
 export { redactUrls } from './core/urls.ts';

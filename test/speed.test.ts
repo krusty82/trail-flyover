@@ -78,3 +78,14 @@ test('top speed: on an out-and-back the spot is on the fast way down, and a sign
     const [plain] = placeLabelsOnTrack([{ lon: top.lon, lat: top.lat, name: 'Plain', kind: 'speed' }], track);
     assert.ok(plain.s < plan.length / 2, 'without `along` the first pass would count');
 });
+
+test('speed: a glider at 200 km/h keeps its speed in flight mode', async () => {
+    const { buildFlightPlan } = await import('../src/core/flightPlan.ts');
+    const T0 = Date.parse('2026-07-14T12:00:00Z');
+    // 55.6 m/s = 200 km/h, 1 Hz, along a parallel
+    const pts = Array.from({ length: 600 }, (_, i) => ({ lon: 7 + (i * 55.6) / 77300, lat: 46, ele: 2000, time: T0 + i * 1000 }));
+    const air = buildFlightPlan(pts, { duration: 20, altitude: 'gps' });
+    const road = buildFlightPlan(pts, { duration: 20 });
+    assert.ok(Math.abs(air.topSpeed!.speed * 3.6 - 200) < 5, `flight: ${air.topSpeed!.speed * 3.6} km/h`);
+    assert.ok(road.topSpeed!.speed * 3.6 <= 150.5, 'on the ground the cap against glitches stays');
+});

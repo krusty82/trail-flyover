@@ -96,6 +96,12 @@ export interface FlightOptions {
     /** Seconds the whole route stays on screen after the outro, before the video ends. Default 0. */
     endHold?: number;
     /**
+     * Height of the trail: 'ground' (default) lays it on the terrain; 'gps' takes the heights from the
+     * GPX — for flights (paragliding, gliding, drone). GPS heights are smoothed and never go below the
+     * terrain, so a noisy track does not vanish into the slope. Without heights in the GPX: 'ground'.
+     */
+    altitude?: 'ground' | 'gps';
+    /**
      * Turns the following camera around the trail tip (degrees): 0 = from behind, 90 = from the
      * right of the direction of travel, -90 = from the left. For a view past a hill. Default 0.
      */
@@ -243,6 +249,8 @@ export interface FlightPlan {
     topSpeed: TopSpeed | null;
     meta: {
         camera: 'follow' | 'static';
+        /** 'gps' when the trail follows the heights of the GPX (`altitude: 'gps'` and the GPX has heights). */
+        altitude: 'ground' | 'gps';
         /** Seconds the whole route stays on screen at the end (`endHold`). */
         endHold: number;
         /** Seconds the trail is moving: `duration` minus intro, outro and stops. */
@@ -265,6 +273,11 @@ export interface FlightPlan {
         ele: Float64Array;
         /** Distance along track in metres (planar, matches distanceAt). */
         s: Float64Array;
+        /**
+         * Height of the trail in metres (real, not exaggerated): the terrain, or with
+         * `altitude: 'gps'` the flight height. The camera aims at it; `tipAt().ele` is this height.
+         */
+        alt: Float64Array;
     };
     poseAt(t: number): CameraPose;
     /** Distance of the trail tip along `track.s` at time t. */
@@ -324,7 +337,8 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
     for (let i = 0; i < ts.length; i++) if (Number.isFinite(ts[i])) { if (!timed++) tFirst = ts[i]; tLast = ts[i]; }
     const rawTime = timed >= 2 && Math.abs(tLast - tFirst) > 10000 ? fillGaps(ts) : null;
     const rawMoving = rawTime ? movingTime(pts, rawTime) : null;
-    const rawSpeed = rawTime ? groundSpeed(rawDist, rawTime) : null;
+    // No bike or skier passes 150 km/h; a glider or a drone well may (flights: up to 400 km/h).
+    const rawSpeed = rawTime ? groundSpeed(rawDist, rawTime, 10, opts.altitude === 'gps' ? 111 : 41.7) : null;
 
     const rs = resampleUniform(xs, ys, es, ts, clamp(rawLen / 4000, 4, 30), rawMoving && rawSpeed ? [rawDist, rawMoving, rawSpeed] : [rawDist]);
     const n = rs.x.length;
@@ -349,7 +363,15 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         for (let i = 0; i < n; i++) d[i] = terrain(trackLon[i], trackLat[i]);
         dem = fillGaps(d);
     }
-    const groundTrack = dem ?? (gps ? gaussianSmooth(gps, 30 / step) : new Float64Array(n));
+    const ground = dem ?? (gps ? gaussianSmooth(gps, 30 / step) : new Float64Array(n));
+    // A flight: the trail and the camera follow the heights of the GPX, never below the terrain.
+    const flying = opts.altitude === 'gps' && gps !== null;
+    let groundTrack = ground;
+    if (flying && gps) {
+        const air = gaussianSmooth(gps, 15 / step);
+        groundTrack = new Float64Array(n);
+        for (let i = 0; i < n; i++) groundTrack[i] = dem ? Math.max(air[i], dem[i]) : air[i];
+    }
     const displayEle = gps ? gaussianSmooth(gps, 15 / step) : groundTrack;
 
     // Stats along the resampled track
@@ -941,10 +963,10 @@ export function buildFlightPlan(input: TrackPoint[], opts: FlightOptions = {}): 
         length: rawDist[pts.length - 1],
         topSpeed: top,
         meta: {
-            camera: isStatic ? 'static' : 'follow', moving: follow, preset: presetId, pitch,
+            camera: isStatic ? 'static' : 'follow', altitude: flying ? 'gps' : 'ground', moving: follow, preset: presetId, pitch,
             range: staticPose ? staticPose.range : range, followSpeed: v, intro, outro, endHold, step, exaggeration: exag,
         },
-        track: { lon: trackLon, lat: trackLat, ele: displayEle, s: trackS },
+        track: { lon: trackLon, lat: trackLat, ele: displayEle, s: trackS, alt: groundTrack },
         poseAt(t) {
             const f = fj(t);
             return {
@@ -1031,7 +1053,7 @@ function indexOfValue(arr: ArrayLike<number>, value: number): number {
  *    about ±10 segments) is a glitch and gets the median instead. Gaps over 30 s are pauses, not motion.
  * 2. Distance over time in a window of about 10 s around each point.
  */
-export function groundSpeed(dist: Float64Array, time: Float64Array, window = 10): Float64Array {
+export function groundSpeed(dist: Float64Array, time: Float64Array, window = 10, maxSpeed = 41.7): Float64Array {
     const n = dist.length;
     const out = new Float64Array(n);
     if (n < 2) return out;
@@ -1050,8 +1072,8 @@ export function groundSpeed(dist: Float64Array, time: Float64Array, window = 10)
         const med = near[near.length >> 1];
         const dev = near.map(x => Math.abs(x - med)).sort((a, b) => a - b);
         const mad = Math.max(0.5, 1.4826 * dev[dev.length >> 1]);
-        // Also cap what no bike or skier reaches (150 km/h): a lone glitch in a short track has few neighbours.
-        clean[i] = Math.abs(v[i] - med) > 4 * mad || v[i] > 41.7 ? Math.min(med, 41.7) : v[i];
+        // Also cap what the track cannot reach (`maxSpeed`): a lone glitch in a short track has few neighbours.
+        clean[i] = Math.abs(v[i] - med) > 4 * mad || v[i] > maxSpeed ? Math.min(med, maxSpeed) : v[i];
     }
     // Windowed average from prefix sums over the segments that count (no pauses, no gaps).
     const cd = new Float64Array(n), ct = new Float64Array(n);

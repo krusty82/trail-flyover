@@ -1,6 +1,6 @@
 import * as maplibregl from 'maplibre-gl';
 import {
-    TrailFlyover, parseGpx, BASEMAPS, LABEL_REACH, fetchPlaceLabels, fetchVectorPlaceLabels, PlaceLabelsError, CAMERA_PRESETS,
+    TrailFlyover, parseTrack, BASEMAPS, LABEL_REACH, fetchPlaceLabels, fetchVectorPlaceLabels, PlaceLabelsError, CAMERA_PRESETS,
     formatDistance, drawDefaultHud,
     type TrackPoint, type FlyoverLabel, type PresetId, type VideoFormat, type HudFrame, type FlightStop,
 } from '../src/index.ts';
@@ -69,6 +69,8 @@ const state = {
     distance: 1,
     /** Seconds the whole route stays at the end. */
     endHold: 2,
+    /** A flight: the trail at the heights of the GPX instead of on the ground. */
+    flight: false,
     gpxUrl: '' as string,
 };
 
@@ -141,6 +143,7 @@ function flightOptions() {
         preset: state.preset, duration: state.duration || undefined, camera: state.camera, stops: demoStops(),
         intro: state.intro ?? undefined, outro: state.outro ?? undefined, endHold: state.endHold,
         headingOffset: state.lookFrom, rangeScale: state.distance, pitch: tiltPitch(),
+        altitude: state.flight ? 'gps' as const : 'ground' as const,
         ...(state.prefHeading !== null ? { preferHeading: state.prefHeading, maxTurn: state.maxTurn } : {}),
     };
 }
@@ -359,15 +362,16 @@ async function createPlayer() {
     await player.load(state.points, videoMeta());
     if (player !== fly) return; // replaced by a newer player while loading (aspect switched, new GPX)
     renderMeta();
+    showFlightHint();
     await refreshSpeedSign(player);
     const hint = opt('speedHint');
     if (hint) hint.textContent = player.flightPlan?.statsAt(0).speed == null ? 'This track has no times, so no speed can be shown.' : '';
     status('Ready. Tip: “Preload tiles” before playing = no holes in the map.', 0);
 }
 
-async function loadGpxText(text: string, fallbackName: string) {
-    const gpx = parseGpx(text);
-    if (gpx.points.length < 2) throw new Error('GPX neobsahuje trasu.');
+async function loadTrack(data: ArrayBuffer, fallbackName: string) {
+    const gpx = parseTrack(data);
+    if (gpx.points.length < 2) throw new Error('No track found in this file.');
     state.points = gpx.points;
     state.waypoints = gpx.waypoints.map(w => ({ ...w, kind: 'waypoint' }));
     state.name = gpx.name ?? fallbackName;
@@ -394,7 +398,7 @@ async function loadLabels() {
     try {
         status('Looking up place names…');
         // Precomputed labels next to the GPX (e.g. tolmin.places.json), otherwise OpenStreetMap/Overpass.
-        const local = state.gpxUrl ? await fetch(state.gpxUrl.replace(/\.gpx$/i, '.places.json')).catch(() => null) : null;
+        const local = state.gpxUrl ? await fetch(state.gpxUrl.replace(/\.(gpx|fit|igc)$/i, '.places.json')).catch(() => null) : null;
         const places: FlyoverLabel[] = local?.ok ? await local.json() : await fetchPlaceLabels(state.points);
         if (run !== labelRun) return;
         state.places = places;
@@ -431,12 +435,34 @@ async function loadPois() {
     await applyLabels();
 }
 
+/** Under the flight switch: what it does, or why it does nothing for this track. */
+function showFlightHint() {
+    const hint = opt('flightHint');
+    if (!hint) return;
+    const grounded = state.flight && fly?.flightPlan?.meta.altitude === 'ground';
+    hint.textContent = grounded && state.mode === '2d'
+        ? 'The 2D map has no terrain, so the track lies flat. Switch to 3D terrain to see it in the air.'
+        : grounded
+            ? 'This track has no heights, so it stays on the ground.'
+            : 'For paragliding, gliding or drone flights. The track floats at the recorded height, with a dashed line down to the ground.';
+}
+
+/** Height of the trail at the top-speed spot (flight). */
+function topSpeedAlt(player: TrailFlyover) {
+    const plan = player.flightPlan;
+    if (!plan?.topSpeed) return undefined;
+    const { s, alt } = plan.track;
+    let i = 0;
+    while (i < s.length - 1 && s[i] < plan.topSpeed.s) i++;
+    return alt[i];
+}
+
 /** Recomputes the speed sign for the player's current plan and shows it if it changed. */
 async function refreshSpeedSign(player: TrailFlyover) {
     const before = state.topSpeedLabel;
     updateSpeedSign(player);
     const after = state.topSpeedLabel;
-    if (state.speedSign && (before?.name !== after?.name || before?.along !== after?.along) && player === fly) {
+    if (state.speedSign && (before?.name !== after?.name || before?.along !== after?.along || before?.alt !== after?.alt) && player === fly) {
         await player.update({ labels: composeLabels() });
     }
 }
@@ -448,7 +474,12 @@ function updateSpeedSign(player: TrailFlyover) {
     state.topSpeedLabel = top && kmh >= SPEED_SIGN_MIN
         // About 2.5 s before the trail gets there: the sign is in the picture ahead of the trail and
         // the trail runs into it (placed exactly at the tip, it slides out at the bottom at once).
-        ? { lon: top.lon, lat: top.lat, along: Math.max(0, top.s - (player.flightPlan?.meta.followSpeed ?? 0) * 2.5), name: `Top speed ${kmh} km/h`, kind: 'speed', color: '#e5484d' }
+        ? {
+            lon: top.lon, lat: top.lat, along: Math.max(0, top.s - (player.flightPlan?.meta.followSpeed ?? 0) * 2.5),
+            name: `Top speed ${kmh} km/h`, kind: 'speed', color: '#e5484d',
+            // On a flight the sign is at the height of the trail, where it happened.
+            alt: player.flightPlan?.meta.altitude === 'gps' ? topSpeedAlt(player) : undefined,
+        }
         : null;
 }
 
@@ -553,6 +584,7 @@ $('mode').onclick = async e => {
     dimPreset();
     // The tilt setting applies to the 3D camera only.
     await apply({ mode: v, flight: flightOptions() });
+    showFlightHint();
 };
 /** Camera style presets only apply to a flying 3D camera. */
 function dimPreset() {
@@ -656,6 +688,13 @@ flightSel('maxTurn', v => { state.maxTurn = Number(v); });
 flightSel('tilt', v => { state.tilt = v as typeof state.tilt; });
 flightSel('distance', v => { state.distance = Number(v); });
 flightSel('endHold', v => { state.endHold = Number(v); });
+const flightBox = opt<HTMLInputElement>('flight');
+if (flightBox) flightBox.onchange = async () => {
+    state.flight = flightBox.checked;
+    await apply({ flight: flightOptions() });
+    showFlightHint();
+};
+
 const lookLabel = opt('lookFromLabel'), lookInput = opt<HTMLInputElement>('lookFrom');
 if (lookInput && lookLabel) lookInput.addEventListener('input', () => {
     const v = Number(lookInput.value);
@@ -692,7 +731,7 @@ $('openGpx').onclick = () => $('gpx').click();
     const f = (e.target as HTMLInputElement).files?.[0];
     if (!f) return;
     state.gpxUrl = '';
-    await loadGpxText(await f.text(), f.name.replace(/\.gpx$/i, '')).catch(err => status(`Error: ${err.message}`));
+    await loadTrack(await f.arrayBuffer(), f.name.replace(/\.(gpx|fit|igc)$/i, '')).catch(err => status(`Error: ${err.message}`));
 };
 $('prefetch').onclick = async () => {
     if (!fly) return;
@@ -726,7 +765,7 @@ function sameOriginPath(value: string | null): string | null {
     if (!value) return null;
     try {
         const u = new URL(value, location.href);
-        return u.origin === location.origin && /\.gpx$/i.test(u.pathname) ? u.pathname.replace(/^\//, '') : null;
+        return u.origin === location.origin && /\.(gpx|fit|igc)$/i.test(u.pathname) ? u.pathname.replace(/^\//, '') : null;
     } catch {
         return null;
     }
@@ -734,12 +773,12 @@ function sameOriginPath(value: string | null): string | null {
 
 function loadSample(url: string) {
     return fetch(url)
-        .then(r => (r.ok ? r.text() : Promise.reject(new Error(`${url}: HTTP ${r.status}`))))
-        .then(t => { state.gpxUrl = url; return loadGpxText(t, 'Track'); })
+        .then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${url}: HTTP ${r.status}`))))
+        .then(t => { state.gpxUrl = url; return loadTrack(t, 'Track'); })
         .catch(err => status(`Error: ${err.message}`));
 }
 const requested = new URLSearchParams(location.search).get('gpx');
 const gpxParam = sameOriginPath(requested) ?? 'AlpedHuez.gpx';
-if (requested && !sameOriginPath(requested)) status('The ?gpx= parameter only accepts .gpx files from this server.');
+if (requested && !sameOriginPath(requested)) status('The ?gpx= parameter only accepts .gpx, .fit and .igc files from this server.');
 ($('sample') as HTMLSelectElement).value = gpxParam;
 void loadSample(gpxParam);

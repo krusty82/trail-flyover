@@ -248,7 +248,7 @@ test('rangeScale: a camera-height control that still adapts to track and duratio
     for (const bad of [0, -1, NaN, Infinity]) assert.equal(range({ rangeScale: bad }), base, `${bad} is ignored`);
     assert.equal(range({ range: 5000, rangeScale: 3 }), 5000, 'an explicit range wins');
     // Still within the planner's limits.
-    assert.ok(range({ rangeScale: 100 }) <= 30000 && range({ rangeScale: 0.001 }) >= 350);
+    assert.ok(range({ rangeScale: 100 }) <= 300000 && range({ rangeScale: 0.001 }) >= 350);
     // Further away the flight is as calm as ever. Closer, the same ground speed is simply more
     // motion on screen: accelerations (measured relative to the camera distance) grow about as
     // 1/scale — livelier, but bounded, with no kinks.

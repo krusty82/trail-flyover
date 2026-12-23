@@ -25,7 +25,8 @@ export interface HudFrame {
     total: TrackStats;
     pose: CameraPose;
     /** Projects a point to output pixels; null when it is behind the camera. */
-    project(lon: number, lat: number): ScreenPoint | null;
+    /** Screen position of a place; with `alt` (m, real) at that height, as on a flight trail. */
+    project(lon: number, lat: number, alt?: number): ScreenPoint | null;
     tip: ScreenPoint | null;
     title: string;
     subtitle: string;
@@ -61,6 +62,11 @@ export interface FlyoverLabel {
      * wrong for a spot on the way back of an out-and-back.
      */
     along?: number;
+    /**
+     * Height in metres (real, not exaggerated) for a label that belongs to the trail in the air,
+     * e.g. the top speed of a flight. Without it the label stands on the ground.
+     */
+    alt?: number;
 }
 
 /** Label enriched with its position along the track (set by the player). */
@@ -350,7 +356,7 @@ export function drawLabels(
         const kept = stays ? 1 : detail * (hold === Infinity || age < hold ? 1 : 1 - smoothstep((age - hold) / 0.8));
         const d = approxDist(f.pose.target.lon, f.pose.target.lat, l.lon, l.lat);
         const near = 1 - smoothstep((d - range * 0.9) / (range * 0.9));
-        const p = f.project(l.lon, l.lat);
+        const p = f.project(l.lon, l.lat, l.alt);
         if (!p) continue;
         // Fades out towards the picture edges and the title / stats bands instead of popping.
         const inside = smoothstep((p.x - left) / soft) * smoothstep((right - p.x) / soft)

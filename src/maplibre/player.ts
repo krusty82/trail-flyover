@@ -25,6 +25,10 @@ import {
 import { encodeVideo, type VideoFormat, type EncodedVideo } from '../export/encode.ts';
 import { registerSnowProtocol, snowTileUrl, type SnowOptions } from '../effects/snow.ts';
 import { errorText } from '../core/urls.ts';
+import { Trail3DLayer, type Trail3DStyle } from './trail3d.ts';
+
+/** Metres a flight trail is drawn above its height, so where it touches the terrain it stays in view. */
+const AIR_LIFT = 2;
 import { resolveStrings, type Locale, type Strings } from '../core/i18n.ts';
 
 type MapLibreGL = typeof MapLibre;
@@ -213,6 +217,8 @@ export class TrailFlyover {
     private segEnd: Float64Array = new Float64Array(0);
     private segStartIdx: Int32Array = new Int32Array(0);
     private segOn = 0;
+    /** The trail in the air (`flight.altitude: 'gps'`), drawn by a WebGL layer instead of the line layers. */
+    private trail3d: Trail3DLayer | null = null;
     private t = 0;
     private playing = false;
     private busy = false;
@@ -636,7 +642,8 @@ export class TrailFlyover {
     private flightOptions(): Omit<FlightOptions, 'terrain' | 'aspect' | 'exaggeration'> {
         const f = { ...this.opts.flight, margins: this.margins() };
         if (!this.is2d()) return f;
-        return { ...f, preset: 'topdown', pitch: f.pitch ?? 0, northUp: f.northUp ?? true };
+        // The 2D map has no terrain: a trail in the air would be drawn off its place, so it lies flat.
+        return { ...f, preset: 'topdown', pitch: f.pitch ?? 0, northUp: f.northUp ?? true, altitude: 'ground' as const };
     }
 
     /** Space kept free of the track in whole-route shots; the built-in profile needs a taller bottom panel. */
@@ -954,6 +961,34 @@ export class TrailFlyover {
         map.addLayer({ id: 'trail-casing', type: 'line', source: 'trail-seg', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-opacity': ['case', on, 1, 0] } } as MapLibre.LayerSpecification);
         map.addLayer({ id: 'trail-active', type: 'line', source: 'trail-seg', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-opacity': ['case', on, 1, 0] } } as MapLibre.LayerSpecification);
         this.applyTrailPaint();
+        this.setTrail3d();
+    }
+
+    /** A flight: the trail at the heights of the GPX, in place of the line layers on the ground. */
+    private setTrail3d() {
+        const map = this.map!;
+        const plan = this.plan!;
+        if (map.getLayer('trail-3d')) map.removeLayer('trail-3d');
+        this.trail3d = null;
+        const air = plan.meta.altitude === 'gps';
+        for (const id of ['trail-ghost', 'trail-casing', 'trail-active']) {
+            if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', air ? 'none' : 'visible');
+        }
+        if (!air) return;
+        const exag = plan.meta.exaggeration;
+        const { lon, lat, s, alt } = plan.track;
+        const drawn = Float64Array.from(alt, h => (h + AIR_LIFT) * exag);
+        this.trail3d = new Trail3DLayer('trail-3d', this.ml, { lon, lat, alt: drawn, s }, this.trail3dStyle());
+        map.addLayer(this.trail3d);
+    }
+
+    private trail3dStyle(): Trail3DStyle {
+        const c = this.colors();
+        return {
+            trail: c.trail, casing: c.casing, ghost: c.ghost,
+            ghostOpacity: this.opts.ghostTrail === false ? 0 : 0.6,
+            width: 5, casingWidth: 8, ghostWidth: 2.5,
+        };
     }
 
     private applyTrailPaint() {
@@ -967,9 +1002,11 @@ export class TrailFlyover {
         map.setPaintProperty('trail-casing', 'line-width', 8);
         map.setPaintProperty('trail-active', 'line-color', c.trail);
         map.setPaintProperty('trail-active', 'line-width', 5);
+        this.trail3d?.setStyle(this.trail3dStyle());
     }
 
     private updateSegments(tipS: number) {
+        this.trail3d?.setProgress(tipS);
         const map = this.map!;
         const ends = this.segEnd;
         while (this.segOn < ends.length && ends[this.segOn] <= tipS + 1e-6) {
@@ -1108,10 +1145,17 @@ export class TrailFlyover {
         const fy = (pose.target.lat - pose.camera.lat) * 111320;
         const fz = pose.target.alt - pose.camera.alt;
         const fl = Math.hypot(fx, fy, fz);
-        return (lon: number, lat: number): ScreenPoint | null => {
+        const air = this.trail3d, exag = this.plan?.meta.exaggeration ?? 1;
+        const W = this.output.width, H = this.output.height;
+        return (lon: number, lat: number, alt?: number): ScreenPoint | null => {
             const dx = (lon - pose.camera.lon) * kx, dy = (lat - pose.camera.lat) * 111320;
             const dz = pose.target.alt - pose.camera.alt; // assume roughly target height
             if ((dx * fx + dy * fy + dz * fz) / fl < 50) return null; // behind / too close to the camera
+            // A place in the air (on a flight trail): at its height, like the trail itself.
+            if (air && alt !== undefined && Number.isFinite(alt)) {
+                const a = air.project(lon, lat, (alt + AIR_LIFT) * exag);
+                if (a) return { x: a.x * W, y: a.y * H };
+            }
             const p = map.project([lon, lat]);
             return { x: p.x * pr, y: p.y * pr };
         };
@@ -1128,8 +1172,9 @@ export class TrailFlyover {
         const c = this.colors();
         const scale = Math.min(W, H) / 1080;
 
-        // Partial segment between the last revealed segment and the exact tip
-        if (tipS > 0) {
+        // Partial segment between the last revealed segment and the exact tip (a flight trail in the
+        // air is cut at the tip by its own layer)
+        if (tipS > 0 && !this.trail3d) {
             const startIdx = this.segOn < this.segStartIdx.length ? this.segStartIdx[this.segOn] : plan.track.lon.length - 1;
             const tipIdx = tipS / plan.meta.step;
             const pts: ScreenPoint[] = [];
@@ -1155,7 +1200,34 @@ export class TrailFlyover {
             }
         }
 
-        const tip = tipS > 0 && tipS < plan.track.s[plan.track.s.length - 1] ? project(tipGeo.lon, tipGeo.lat) : null;
+        const running = tipS > 0 && tipS < plan.track.s[plan.track.s.length - 1];
+        const ground = running ? project(tipGeo.lon, tipGeo.lat) : null;
+        let tip = ground;
+        if (running && this.trail3d) {
+            // In the air: the tip at its height, a thin plumb line down to its spot on the ground.
+            const a = this.trail3d.project(tipGeo.lon, tipGeo.lat, (tipGeo.ele + AIR_LIFT) * plan.meta.exaggeration);
+            tip = a ? { x: a.x * W, y: a.y * H } : ground;
+            if (tip && ground && tip !== ground && Math.hypot(tip.x - ground.x, tip.y - ground.y) > 6 * scale) {
+                ctx.save();
+                ctx.lineCap = 'round';
+                // dark under white: visible over snow and over dark forest alike
+                for (const [color, width, dash] of [['rgba(0,0,0,0.45)', 3.5, [] as number[]], ['rgba(255,255,255,0.95)', 1.8, [6, 5]]] as const) {
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = width * scale;
+                    ctx.setLineDash(dash.map(d => d * scale));
+                    ctx.beginPath();
+                    ctx.moveTo(tip.x, tip.y);
+                    ctx.lineTo(ground.x, ground.y);
+                    ctx.stroke();
+                }
+                ctx.setLineDash([]);
+                ctx.fillStyle = 'rgba(0,0,0,0.35)';
+                ctx.beginPath();
+                ctx.ellipse(ground.x, ground.y, 6 * scale, 3 * scale, 0, 0, 2 * Math.PI);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
         const frame: HudFrame = {
             width: W, height: H, scale, t, duration: plan.duration,
             progress: tipS / plan.track.s[plan.track.s.length - 1],
